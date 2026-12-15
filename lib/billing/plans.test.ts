@@ -43,6 +43,7 @@ describe('limitsFor', () => {
       trial_lifetime: FREE_STORY_LIMIT,
       premium_monthly: MONTHLY_STORY_CAP,
       premium_daily: DAILY_STORY_CAP,
+      premium_entitlement: 'storybloom_premium',
     })
     expect(FREE_STORY_LIMIT).toBe(3)
     expect(MONTHLY_STORY_CAP).toBe(60)
@@ -60,6 +61,7 @@ describe('limitsFor', () => {
       trial_lifetime: null,
       premium_monthly: null,
       premium_daily: null,
+      premium_entitlement: 'storybloom_premium',
     })
   })
 })

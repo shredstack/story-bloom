@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireAccess } from '@/lib/billing/access'
 import { createClient } from '@/lib/supabase/server'
 import Anthropic from '@anthropic-ai/sdk'
 import {
@@ -40,6 +41,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Paywalled when the account is locked (spec: Gated routes).
+    const blocked = await requireAccess(user.id, 'pet_chat')
+    if (blocked) return blocked
 
     // Fetch pet with child info
     const { data: pet, error: petError } = await supabase

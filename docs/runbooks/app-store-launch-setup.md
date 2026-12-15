@@ -21,6 +21,39 @@ This covers the manual steps the automation can't do: business accounts, keys, i
 
 Steps 1–3 take calendar days (agreements, Google's permission lag, Apple processing), so start them early. Each step lists what it unblocks.
 
+**Already shipped (spec Phase 3):** the billing backend, the webhook route, the store catalog and the catalog CI. Do the section below right after that deploy; it needs none of the store setup.
+
+---
+
+## After the Phase 3 deploy (no store setup needed)
+
+**Unblocks:** shadow-mode data on real usage, and a family that's never paywalled.
+
+The Phase 3 PR's merge applies four migrations to production automatically (`deploy_database_migrations.yml`): the `subscriptions` and `billing_comps` tables, the Premium check in `reserve_usage`, the D5 backfill and the `stories` insert-policy drop. Vercel deploys the app from the same merge.
+
+1. [ ] **Check the deploy**: the migrations workflow succeeded, and `https://story-bloom.shredstack.net/api/billing/access` returns 401 signed out (not 404).
+2. [ ] **Comp your family** (D5). Do it now rather than at launch, so shadow mode doesn't log them as "would block". With the script (dry run first; `--apply` makes you type the project's host):
+   ```bash
+   npx tsx scripts/comp-account.ts --env-file <prod env file> --email <their sign-in email>             # shows what it would do
+   npx tsx scripts/comp-account.ts --env-file <prod env file> --email <their sign-in email> --apply
+   npx tsx scripts/comp-account.ts --env-file <prod env file> --list                                     # check
+   ```
+   `<prod env file>` is a file outside the repo holding production's `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (for example `~/.storybloom/keys/prod.env`, `chmod 600`). The script reads only that file. **Not `.env.local`**, which points at a local stack. `--reason` defaults to `family`; `--expires YYYY-MM-DD` makes a comp end; `--remove` takes one away. Or in the Supabase SQL editor on production:
+   ```sql
+   insert into billing_comps (user_id, reason) values ('<uuid>', 'family')
+     on conflict (user_id) do update set reason = excluded.reason, expires_at = null;
+   delete from billing_comps where user_id = '<uuid>';   -- to remove
+   ```
+   Never put a user id or email in a migration or commit: the repo is public.
+3. [ ] **Set `BILLING_ENFORCEMENT=shadow`** in Vercel → Settings → Environment Variables → Production, then redeploy. Only after step 1: the code is safe either way, but shadow before the deploy logs nothing useful. Shadow never blocks; it logs `[billing:shadow] would block` (user id, feature, reason) and records `would_block` in `usage_events.meta`.
+4. [ ] **Leave `REVENUECAT_WEBHOOK_SECRET` and `REVENUECAT_SECRET_KEY` unset for now.** With no secret the webhook answers 403 to everything, which is right while no RevenueCat webhook exists. Step 8 sets both.
+
+**What the new workflows do until steps 4–6 are done** (nothing fails because of it):
+- `CI` runs lint, the TypeScript check and the tests on every PR. On a PR that touches the catalog, the store-catalog job runs the catalog tests, then posts a **"not configured"** note instead of a plan.
+- `Sync Store Catalog`, on a merge that touches the catalog, and `Store Catalog Drift`, daily, both **skip with a notice** in the run summary. No issue is opened.
+- Only *all* of a workflow's variables or secrets missing counts as "not configured". Half-done setup fails loudly (and the merge job opens a "Store catalog sync failed" issue), so finish step 6 in one go.
+- The first run of the store-catalog job may create an empty `store-read` environment (GitHub creates a referenced environment if it doesn't exist). Step 6 fills it.
+
 ---
 
 ## 0. Before you start (once per machine)
@@ -296,7 +329,15 @@ for v in ASC_KEY_ID ASC_ISSUER_ID ASC_RELEASE_KEY_ID ASC_RELEASE_ISSUER_ID REVEN
 done
 ```
 
-On a public repo, workflows triggered from **forks** never receive secrets. That's why `store-read` has no branch rule and is still safe. Only branches pushed to this repo get the read keys.
+On a public repo, workflows triggered from **forks** never receive secrets. That's why `store-read` has no branch rule and is still safe. Only branches pushed to this repo get the read keys. (`ci.yml` doesn't run the store-catalog job for fork PRs at all.)
+
+**Set them all in one sitting.** The three catalog workflows treat "every secret/variable missing" as not configured and skip. Once any is set, a missing one is a failure. The catalog workflows need:
+
+| Where | Name | Used by |
+|-------|------|---------|
+| Environment `store-read`, secrets | `ASC_READ_KEY_ID`, `ASC_READ_ISSUER_ID`, `ASC_READ_PRIVATE_KEY`, `GOOGLE_PLAY_READ_SA_JSON`, `REVENUECAT_READ_API_KEY`, `REVENUECAT_PROJECT_ID` | `ci.yml` store-catalog plan, `store_catalog_drift.yml` |
+| Repository variables | `GCP_PROJECT_ID`, `GCP_CATALOG_WORKLOAD_IDENTITY_PROVIDER`, `GCP_CATALOG_SERVICE_ACCOUNT`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `REVENUECAT_PROJECT_ID` | `sync_store_catalog.yml` |
+| Repository variables (Phase 4) | `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_RELEASE_SERVICE_ACCOUNT`, `GCP_PLAY_PRODUCTION_*`, `ASC_RELEASE_KEY_ID`, `ASC_RELEASE_ISSUER_ID` | `release_native.yml`, `promote_play_production.yml` (not in the repo yet) |
 
 **Before the drift check can open its "Store catalog drift" issue**, check that Settings → Actions → General → Workflow permissions allows issues to be created (the workflow requests `issues: write`).
 
@@ -335,6 +376,7 @@ Run Kivi's `store:secrets` port **locally**:
    npm run store:secrets              # read-only plan
    npm run store:secrets -- --apply   # writes the vars, redeploys, probes the webhook, then sets RevenueCat's Authorization header
    ```
+   The probe posts a body the webhook can't parse and expects **400** (the secret matched). A 403 means production doesn't have the new secret yet.
 
 It sets:
 
@@ -349,7 +391,7 @@ Set this one **by hand** (Vercel → Settings → Environment Variables → Prod
 
 | Variable | Value | When |
 |----------|-------|------|
-| `BILLING_ENFORCEMENT` | `off`, then `shadow`, then `on` | `shadow` once spec Phase 3 is deployed; **`on` only in step 11** |
+| `BILLING_ENFORCEMENT` | `off`, then `shadow`, then `on` | `shadow` right after the Phase 3 deploy ([above](#after-the-phase-3-deploy-no-store-setup-needed)); **`on` only in step 11** |
 
 Delete the Vercel token when you're done.
 
@@ -362,16 +404,19 @@ Delete the Vercel token when you're done.
 - [ ] Create a fresh StoryBloom account, e.g. `appreview+storybloom@<your domain>`, with one child profile.
   - **Don't comp it.** The reviewer must see the free stories, then the paywall, then the sandbox purchase.
   - Keep the password in your password manager and type it into App Store Connect (App Review Information) and Play (App access) by hand. **Never commit it.** The repo is public.
+  - Put its sign-in name in `.env.local` as `APP_REVIEW_DEMO_ACCOUNT=…` (and, for CI in Phase 4, as a repository variable). `npm run store:review` writes it, with `store-assets/app-review/notes.txt`, to App Store Connect, and refuses `--apply` without it.
 - [ ] Before each submission, reset its free stories with `npx tsx scripts/reset-demo-account.ts` (spec Phase 4).
-- [ ] Subscription review screenshot: one paywall screenshot at an App Store size (e.g. 1290 × 2796), saved in `store-assets/review/`. Set `reviewScreenshot` on both products in the catalog; the sync uploads it.
+- [ ] Subscription review screenshot: one paywall screenshot at an App Store size (e.g. 1290 × 2796), saved in `store-assets/review/`. Set `reviewScreenshot` on both products in `lib/billing/store-catalog.ts` (it's `null` until the paywall exists; the plan lists it as manual until then). The sync uploads it.
+- [ ] Re-read the draft copy against the built app: `store-assets/listing/en-US/*.txt` (the store listing) and `store-assets/app-review/notes.txt` (the reviewer notes). Both were written in Phase 3, before the paywall existed. `npm run store:listing` and `npm run store:review` (no `--apply`) validate them and show what would change.
 - [ ] App screenshots are manual for both stores (iPhone 6.9", iPad 13", Play phone and tablet). Kivi's `docs/APP_STORE_SCREENSHOTS_GUIDE.md` covers capture and framing.
 
 ---
 
 ## 10. First runs, in order
 
-1. [ ] **Catalog dry run, locally**: `npm run store:sync`. Expect `change` steps to create the group, products, prices, base plans, entitlement, offering and packages; `manual` for anything missing in steps 2–3; no `blocker`s.
-2. [ ] **Catalog apply via PR**: open the PR that adds the catalog. Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies it. Then run `npm run store:sync` again; it should be clean.
+1. [ ] **Catalog dry run, locally**: `npm run store:sync` (read-only; `.env.local` needs the step 4–5 keys). Expect `change` steps to create the group, products, prices, base plans, entitlement, offering and packages; `manual` for the review screenshots and anything missing in steps 2–3; no `blocker`s. (Against empty fixture consoles, the draft catalog plans 32 changes, 0 blockers and 2 manual steps.)
+2. [ ] **First catalog apply via PR.** The catalog itself merged in Phase 3, before the keys existed, so its merge skipped. To get a real plan, open a small PR that touches a catalog file, after step 6. The Phase 4 review screenshot (step 9) is the natural one; a comment edit in `lib/billing/store-catalog.ts` also works. Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies exactly that plan. Then run `npm run store:sync` again; it should be clean.
+   - Break-glass alternative: Actions → *Sync Store Catalog* → Run workflow with `without_pr_plan` ticked, after reading the plan from step 10.1. It skips the PR-comment comparison, so use it deliberately.
 3. [ ] **Release rehearsal**: Actions → *Release Native Apps* → Run workflow → `dry_run` ticked. Both platforms build and check against the stores; nothing uploads.
 4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing.
 5. [ ] **Sandbox test matrix** (spec [Testing](../proposals/app-store-launch-and-subscriptions.md#testing)) on an iPad and an Android tablet:
@@ -398,11 +443,7 @@ Delete the Vercel token when you're done.
    - Merge the PR that flips both products to `for_sale`.
    - **Set `BILLING_ENFORCEMENT=on`** and redeploy.
    - From this moment the web app paywalls too, and sends people to the app to subscribe.
-5. [ ] Comp your family's accounts (spec D5):
-   ```sql
-   insert into billing_comps (user_id, reason) values ('<uuid>', 'family');
-   ```
-   Run it in the Supabase SQL editor on production. A migration would put user ids in a public repo.
+5. [ ] Check your family's comps are still there (they were added after the Phase 3 deploy): `npx tsx scripts/comp-account.ts --env-file <prod env file> --list`. Comp anyone else who should never see the paywall the same way ([above](#after-the-phase-3-deploy-no-store-setup-needed)).
 6. [ ] Watch for the first week:
    - RevenueCat webhook deliveries
    - The "Store catalog drift" issue
@@ -418,6 +459,9 @@ Delete the Vercel token when you're done.
 | Products don't load in the app, even in sandbox | Paid Apps agreement or banking not active; products still `MISSING_METADATA` (an unpriced territory) | Step 1; run `npm run store:sync` and apply its territory fill |
 | Play says it can't create subscriptions | No bundle with the billing library uploaded | Step 7 |
 | Catalog CI fails with "no credentials … requires apple" | A key is missing in `store-read` or Secret Manager | Steps 4–6. This is a deliberate failure, not a skip. |
+| Catalog PR comment says "Skipped: not configured"; merge job says "skipped (not configured)" | None of the `store-read` secrets / catalog variables exist yet | Expected before step 6. Nothing reached the stores; step 10.2 is the first real apply. |
+| Merge job fails: "half configured" | Some catalog repository variables set, some not | Finish step 6, then re-run the job |
+| Merge job fails: plan comment "has no expectation" | The PR was planned before the keys existed (its comment is the "not configured" note) | Re-plan on a new PR (step 10.2), or break-glass with `without_pr_plan` |
 | Merge job stops: "change not shown in PR plan" | The console changed between PR and merge, or the PR plan couldn't read a console | Re-run the PR plan. Break-glass: run the workflow with `without_pr_plan` after reading the live plan. |
 | Webhook shows 403s in RevenueCat | `REVENUECAT_WEBHOOK_SECRET` and RevenueCat's header disagree | Re-run `npm run store:secrets -- --apply` |
 | Purchase succeeds but the app still shows the paywall | Webhook lag or failure; `REVENUECAT_SECRET_KEY` unset | Check webhook deliveries; the app's confirm poll offers Restore after about 30 s |

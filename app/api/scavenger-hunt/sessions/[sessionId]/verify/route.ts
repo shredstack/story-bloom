@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import sharp from 'sharp'
 import { createClient } from '@/lib/supabase/server'
+import { requireAccess } from '@/lib/billing/access'
+import { getEnforcementMode } from '@/lib/billing/plans'
+import { finishUsage, reserveCountedGameAction } from '@/lib/billing/usage'
 import { verifyScavengerPhoto } from '@/lib/services/scavenger-verifier'
 import { recordEngagement } from '@/lib/services/scavenger-progress'
 import { SCAVENGER_HUNT_DEFAULTS } from '@/lib/types'
@@ -23,6 +26,13 @@ function getWeekStartDate(date: Date = new Date()): string {
 
 // POST: submit a photo for a prompt and get an AI verdict (+ cash if it matches)
 export async function POST(request: NextRequest, { params }: RouteParams) {
+  const startedAt = Date.now()
+  const mode = getEnforcementMode()
+  // The counted free-tier slot (D3: 20 photo checks), once reserved.
+  let usageId: string | null = null
+  const finish = (status: 'succeeded' | 'failed', extra: Record<string, unknown> = {}) =>
+    finishUsage(usageId, status, null, { duration_ms: Date.now() - startedAt, enforcement: mode, ...extra })
+
   try {
     const { sessionId } = await params
 
@@ -45,6 +55,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Paywalled when the account is locked (spec: Gated routes).
+    const blocked = await requireAccess(user.id, 'scavenger_verify')
+    if (blocked) return blocked
 
     // Verify session exists and the user owns it (via the child).
     const { data: session } = await supabase
@@ -123,6 +137,17 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const attemptNumber = attemptCount + 1
 
+    // Count the photo check (free tier: FREE_GAME_CAPS.scavenger_verify) before
+    // storing the photo or calling the model.
+    const slot = await reserveCountedGameAction({
+      userId: user.id,
+      feature: 'scavenger_verify',
+      childId: session.child_id,
+      mode,
+    })
+    if (!slot.ok) return slot.response
+    usageId = slot.usageId
+
     // Re-encode the photo: auto-orient, resize, JPEG. sharp drops metadata by
     // default, which strips EXIF (including GPS) — see Phase 4 (no location/PII).
     const inputBuffer = Buffer.from(await photo.arrayBuffer())
@@ -135,6 +160,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         .toBuffer()
     } catch (e) {
       console.error('Error processing scavenger photo:', e)
+      await finish('failed', { error: 'photo_processing_failed' })
       return NextResponse.json(
         { error: "That photo didn't work — try taking it again!" },
         { status: 400 }
@@ -156,6 +182,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     if (uploadError) {
       console.error('Error uploading scavenger photo:', uploadError)
+      await finish('failed', { error: 'photo_upload_failed' })
       return NextResponse.json(
         { error: 'Could not save your photo. Try again!' },
         { status: 500 }
@@ -169,6 +196,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       promptText: prompt.prompt_text,
       targetDescription: prompt.target_description,
       exampleObjects: prompt.example_objects || [],
+    })
+    // The verifier never throws: a model failure comes back as a retry-friendly
+    // default with `error` set. Only a real verdict counts.
+    const verdictFailed = verdict.error !== undefined
+    await finish(verdictFailed ? 'failed' : 'succeeded', {
+      model: verdict.model,
+      ...(verdictFailed ? { error: verdict.error } : {}),
     })
 
     // Settings that gate cash.
@@ -300,6 +334,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     })
   } catch (error) {
     console.error('Error in scavenger-hunt verify:', error)
+    // Harmless if already finished: finish_usage only moves reserved rows.
+    await finish('failed', { error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' })
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

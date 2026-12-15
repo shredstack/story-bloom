@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Replicate from 'replicate'
 import { createClient } from '@/lib/supabase/server'
+import { requireAccess } from '@/lib/billing/access'
 import { getEnforcementMode } from '@/lib/billing/plans'
 import { finishUsage, reserveUsage } from '@/lib/billing/usage'
 
@@ -19,7 +20,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // Telemetry only: OCR isn't capped. requireAccess('ocr') arrives in Phase 3.
+  // Paywalled when the account is locked; otherwise not capped (the ledger row
+  // below is telemetry only).
+  const blocked = await requireAccess(user.id, 'ocr')
+  if (blocked) return blocked
+
   let usageId: string | null = null
   let imageBytes: number | null = null
 

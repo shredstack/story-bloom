@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireAccess } from '@/lib/billing/access'
 import { createClient } from '@/lib/supabase/server'
 import {
   mapReadingLevelToScavenger,
@@ -44,6 +45,10 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Paywalled: starting a hunt. Photo checks are also counted (verify route).
+    const blocked = await requireAccess(user.id, 'scavenger_hunt')
+    if (blocked) return blocked
 
     // Verify user owns this child (and grab reading level from the profile)
     const { data: child } = await supabase

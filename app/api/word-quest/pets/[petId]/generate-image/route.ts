@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { requireAccess } from '@/lib/billing/access';
+import { getEnforcementMode } from '@/lib/billing/plans';
+import { finishUsage, reserveCountedGameAction } from '@/lib/billing/usage';
 import { generateAndSavePetImage } from '@/lib/services/pet-image-generator';
 import { buildPetImagePrompt } from '@/lib/pet-customization-options';
 import type { PetType, PetCustomization } from '@/lib/types';
@@ -13,6 +16,9 @@ interface RouteParams {
  * Can optionally provide new customization to use
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
+  const startedAt = Date.now();
+  const mode = getEnforcementMode();
+  let usageId: string | null = null;
   try {
     const { petId } = await params;
     const supabase = await createClient();
@@ -24,6 +30,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    // Paywalled when the account is locked (spec: Gated routes).
+    const blocked = await requireAccess(user.id, 'pet_portrait');
+    if (blocked) return blocked;
 
     // Fetch pet with ownership verification via RLS
     const { data: pet, error: petError } = await supabase
@@ -79,8 +89,25 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       }
     }
 
+    // Count the portrait (free tier: FREE_GAME_CAPS.pet_portrait) before the
+    // image model is called.
+    const slot = await reserveCountedGameAction({
+      userId: user.id,
+      feature: 'pet_portrait',
+      childId: pet.child_id ?? null,
+      mode,
+    });
+    if (!slot.ok) return slot.response;
+    usageId = slot.usageId;
+
     // Generate the image (this handles status updates internally)
     const result = await generateAndSavePetImage(petId, prompt);
+    await finishUsage(usageId, result.success ? 'succeeded' : 'failed', null, {
+      duration_ms: Date.now() - startedAt,
+      enforcement: mode,
+      source: 'regenerate',
+      ...(result.success ? {} : { error: (result.error ?? 'unknown').slice(0, 200) }),
+    });
 
     if (result.success) {
       // Fetch updated pet to return
@@ -106,6 +133,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     }
   } catch (error) {
     console.error('Error in generate-image POST:', error);
+    await finishUsage(usageId, 'failed', null, {
+      duration_ms: Date.now() - startedAt,
+      enforcement: mode,
+      error: error instanceof Error ? error.message.slice(0, 200) : 'unknown',
+    });
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

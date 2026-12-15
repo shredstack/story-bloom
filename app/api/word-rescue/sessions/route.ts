@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireAccess } from '@/lib/billing/access'
 import { createClient } from '@/lib/supabase/server'
 import { selectWordRescueWords } from '@/lib/games/wordRescueSelection'
 
@@ -36,6 +37,10 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Paywalled: starting a session. Checking and completing stay open.
+    const blocked = await requireAccess(user.id, 'word_rescue')
+    if (blocked) return blocked
 
     // Verify user owns this child
     const { data: child } = await supabase

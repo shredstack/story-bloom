@@ -81,7 +81,7 @@ describe('reservationErrorResponse', () => {
   it('maps blocked to 402 subscription_required with the reason', () => {
     expect(reservationErrorResponse({ kind: 'blocked', reason: 'daily_cap' })).toEqual({
       status: 402,
-      body: { error: 'subscription_required', reason: 'daily_cap' },
+      body: { error: 'subscription_required', reason: 'daily_cap', message: expect.stringMatching(/tomorrow/) },
     })
   })
 
@@ -140,5 +140,16 @@ describe('subscriptionRequiredMessage', () => {
     expect(subscriptionRequiredMessage('monthly_cap')).toMatch(/1st/)
     expect(subscriptionRequiredMessage('trial_limit')).toMatch(/free stories/)
     expect(subscriptionRequiredMessage(undefined)).toBe(subscriptionRequiredMessage('trial_limit'))
+    expect(subscriptionRequiredMessage('free_stories_used')).toBe(subscriptionRequiredMessage('trial_limit'))
+    expect(subscriptionRequiredMessage('subscription_expired')).toMatch(/ended/)
+    expect(subscriptionRequiredMessage('free_limit_reached')).toMatch(/free plan/)
+  })
+
+  it("maps reserve_usage's trial_limit by feature", () => {
+    expect(reservationErrorResponse({ kind: 'blocked', reason: 'trial_limit' }).body.reason).toBe('free_stories_used')
+    expect(reservationErrorResponse({ kind: 'blocked', reason: 'trial_limit' }, 'pet_portrait').body.reason).toBe(
+      'free_limit_reached'
+    )
+    expect(reservationErrorResponse({ kind: 'blocked', reason: 'monthly_cap' }, 'story').body.reason).toBe('monthly_cap')
   })
 })
