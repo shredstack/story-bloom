@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { StoryPreviewCard } from './StoryPreviewCard'
+import { LegalLinks } from '@/components/legal/LegalLinks'
 
 export default async function LandingPage() {
   const supabase = await createClient()
@@ -126,6 +127,7 @@ export default async function LandingPage() {
       <footer className="bg-gray-800 text-white py-8">
         <div className="max-w-6xl mx-auto px-4 text-center">
           <p className="text-gray-400">Made with &#10084;&#xfe0f; for little readers everywhere and inspired by my daughter Dallas</p>
+          <LegalLinks className="mt-3 text-gray-400" />
         </div>
       </footer>
     </div>

@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button, Input, Card } from '@/components/ui'
+import { LEGAL_PATHS } from '@/lib/legal'
 
 export default function AuthClient() {
   const router = useRouter()
@@ -191,7 +192,15 @@ export default function AuthClient() {
         </Card>
 
         <p className="text-center text-gray-500 text-xs mt-6">
-          By continuing, you agree to our Terms of Service and Privacy Policy.
+          {mode === 'signup' ? 'By creating an account you agree to our ' : 'By continuing, you agree to our '}
+          <Link href={LEGAL_PATHS.terms} className="underline underline-offset-2 hover:text-primary-600">
+            Terms of Use
+          </Link>{' '}
+          and{' '}
+          <Link href={LEGAL_PATHS.privacy} className="underline underline-offset-2 hover:text-primary-600">
+            Privacy Policy
+          </Link>
+          .
         </p>
       </div>
     </div>

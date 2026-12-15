@@ -36,7 +36,9 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  // Protected routes - redirect to login if not authenticated
+  // Protected routes - redirect to login if not authenticated.
+  // Must never match the public legal pages: /privacy, /terms and
+  // /account/delete (store reviewers and Google Play open them signed out).
   const protectedRoutes = ['/dashboard', '/library', '/profile', '/story', '/onboarding', '/illustrations']
   const isProtectedRoute = protectedRoutes.some(route =>
     request.nextUrl.pathname.startsWith(route)
