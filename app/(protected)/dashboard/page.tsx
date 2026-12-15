@@ -14,8 +14,8 @@ export default function DashboardPage() {
   const router = useRouter()
   const { user } = useAuth()
   const { selectedChild, children } = useChild()
-  const { stories, createStory } = useStories(selectedChild?.id)
-  const { generateStory, generating, error: generateError } = useGenerateStory()
+  const { stories, refreshStories } = useStories(selectedChild?.id)
+  const { generateStory, generating, recovering, error: generateError } = useGenerateStory()
   const { illustrations, loading: illustrationsLoading, uploadIllustration } = useCustomIllustrations(user?.id)
 
   const [customPrompt, setCustomPrompt] = useState('')
@@ -32,63 +32,34 @@ export default function DashboardPage() {
 
     setIllustrationWarning(null)
 
-    const sourceIllustration = generationMode === 'illustration' && selectedIllustration
-      ? {
-          url: selectedIllustration.image_url,
-          title: selectedIllustration.name,
-          description: selectedIllustration.description,
-        }
-      : null
+    // The server loads the child's profile and the illustration itself, and
+    // saves the story. We only send ids.
+    const result = await generateStory({
+      childId: selectedChild.id,
+      customPrompt: customPrompt.trim() || null,
+      illustrationId: generationMode === 'illustration' && selectedIllustration ? selectedIllustration.id : null,
+    })
 
-    const physicalCharacteristics = {
-      skinTone: selectedChild.skin_tone,
-      hairColor: selectedChild.hair_color,
-      eyeColor: selectedChild.eye_color,
-      gender: selectedChild.gender,
-      pronouns: selectedChild.pronouns,
-    }
+    // 'unauthorized' is already redirecting to sign-in; 'error' set generateError.
+    if (result.status !== 'success') return
 
-    const result = await generateStory(
-      selectedChild.name,
-      selectedChild.age,
-      selectedChild.reading_level,
-      selectedChild.favorite_things,
-      selectedChild.parent_summary,
-      customPrompt.trim() || null,
-      sourceIllustration,
-      physicalCharacteristics
-    )
+    setGenerationMode(null)
+    setCustomPrompt('')
+    setSelectedIllustration(null)
 
-    if (result) {
-      if (result.warning === 'illustration_content_policy') {
-        setIllustrationWarning(
-          'We couldn\'t generate an illustration for this story because the image contained people. ' +
-          'Try using a drawing, artwork, or scene without real people for best results. ' +
-          'Your story was still created successfully!'
-        )
-      }
-
-      const story = await createStory(
-        result.title,
-        result.content,
-        customPrompt.trim() || null,
-        result.illustrations,
-        sourceIllustration?.url ?? null
+    if (result.warning === 'illustration_content_policy') {
+      setIllustrationWarning(
+        'We couldn\'t generate an illustration for this story because the image contained people. ' +
+        'Try using a drawing, artwork, or scene without real people for best results. ' +
+        'Your story was still created successfully!'
       )
-
-      if (story) {
-        setGenerationMode(null)
-        setCustomPrompt('')
-        setSelectedIllustration(null)
-
-        if (result.warning === 'illustration_content_policy') {
-          setTimeout(() => {
-            router.push(`/story/${story.id}`)
-          }, 4000)
-        } else {
-          router.push(`/story/${story.id}`)
-        }
-      }
+      // The parent stays here for a few seconds, so show the new story in the lists.
+      void refreshStories()
+      setTimeout(() => {
+        router.push(`/story/${result.storyId}`)
+      }, 4000)
+    } else {
+      router.push(`/story/${result.storyId}`)
     }
   }
 
@@ -210,6 +181,10 @@ export default function DashboardPage() {
                 Generate Random Story
               </Button>
             </div>
+          )}
+
+          {recovering && (
+            <p className="mt-4 text-gray-500 text-sm">Checking on your story…</p>
           )}
 
           {generateError && (

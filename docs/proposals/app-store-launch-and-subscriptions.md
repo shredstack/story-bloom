@@ -1,0 +1,528 @@
+# Proposal: App Store launch, StoryBloom Premium subscription, and store automation
+
+- **Status:** Phase 1 implemented (see [Phase 1 implementation notes](#phase-1-implementation-notes)); Phases 2–6 not started
+- **Date:** 2026-12-15
+- **Platforms:** Web (story-bloom.shredstack.net), iOS/iPadOS, Android
+- **Unblocks:** [Read to Unlock](screen-time-reading-gate.md) (it needs StoryBloom in the App Store, and it should be a Premium feature)
+- **Reference implementation:** `~/KiviWellnessApp`: store catalog sync, native release pipeline, RevenueCat integration
+- **Manual setup steps:** [runbooks/app-store-launch-setup.md](../runbooks/app-store-launch-setup.md)
+
+---
+
+## TL;DR
+
+1. **One subscription, two prices.** **StoryBloom Premium** unlocks everything.
+
+   | Plan | Price | Note |
+   |------|-------|------|
+   | Monthly | **$9.99/month** | |
+   | Annual | **$69.99/year** | Works out to $5.83/mo, 42% off |
+   | Free | **3 stories per account, once** | |
+
+   There are no intro offers, trials or family plans. The 3 free stories *are* the trial.
+
+2. **A typical family costs us about $2/month in AI spend. A heavy family costs about $5.40.** The illustration (about $0.04 per story) is the biggest line item, not the Claude text (about $0.015). A fair-use cap of **60 new stories per account per month** keeps the worst case profitable on monthly plans and about break-even on annual.
+
+3. **Mirror KiviWellness's automation and port its scripts.** The subscription catalog is code (`lib/billing/store-catalog.ts`). A PR shows the plan for App Store Connect, Google Play and RevenueCat; merging applies it; a daily job checks for drift. Native builds go from `main` to TestFlight and the Play closed track without fastlane or local signing. Keys live in Google Secret Manager behind GitHub OIDC.
+
+4. **Before any paywall can mean anything, the server has to enforce it. Today it can't:**
+   - `/api/generate-story` and `/api/ocr` can be called without logging in.
+   - The browser saves stories straight into the database.
+   - The `rate_limits` table is never used, and its insert policy lets anyone insert rows for anyone.
+   - Phase 1 fixes this. It's worth shipping on its own even if we never charge, because today anyone who finds the endpoint can spend our Anthropic and OpenAI credit.
+
+5. **The App Store also needs things that have nothing to do with billing:**
+   - A privacy policy
+   - Terms of use (EULA)
+   - In-app account deletion
+   - App Review notes that get us past the Guideline 4.2 "web wrapper" check
+
+6. **Recommended web purchasing for v1: none, like Kivi.** The web app enforces the paywall but sends people to the app to subscribe. A subscription bought in the app works on the web too, because the account is the same. Selling on the web too (RevenueCat Web Billing on Stripe) is a clean Phase 6 add-on. It's not in v1 because it makes *us* the merchant of record for sales tax.
+
+---
+
+## Decisions needed from Sarah
+
+Each one has a recommendation; the rest of this doc assumes it.
+
+| # | Decision | Recommendation | Why |
+|---|----------|----------------|-----|
+| D1 | Price | **$9.99/mo, $69.99/yr** | Comparable apps: Epic about $13.99/mo or $84.99/yr; Reading Eggs about $9.99/mo or $70–100/yr. This leaves margin for AI costs (see [Pricing](#pricing)). Fallback: $7.99 / $59.99. |
+| D2 | What's free | **3 stories per parent account, once.** Every feature (games included) works until the 3rd story is used. After that: Library (re-reading saved stories), the parent area and account settings stay open; everything else shows the paywall. | Meets "pay after 3 stories" literally, with one counter. Saved stories stay readable, which is good for trust and reviews. |
+| D3 | The games loophole (play games forever and never make a 3rd story) | **Small free-tier caps** on the AI-cost game actions: 1 pet portrait and 20 scavenger-hunt photo checks while on the free tier | Closes the loophole with the same counters, without a second "trial clock". |
+| D4 | Web purchasing in v1 | **No.** Web shows "Subscribe in the StoryBloom app" | No Stripe, no sales-tax filing, no second checkout. Apple and Google are merchant of record. The Phase 6 option is ready if web-only parents turn out to matter. |
+| D5 | Existing accounts (your family, early users) | **Comp them** with a `billing_comps` row (no RevenueCat involvement). Count their past stories toward the free 3 for anyone not comped. | Your kids never see a paywall, and nobody gets a surprise "3 more free". |
+| D6 | Fair-use cap | **60 new stories per account per calendar month, plus 15 per day** | About 2 a day for a whole family. It only protects margin against outliers. |
+| D7 | Markets | **United States only** at launch | One price, one listing, one tax regime. Adding a market is a catalog edit plus listing copy. |
+| D8 | Apple Kids Category | **Don't opt in for v1. Primary category Education, rated 4+.** Still follow the Kids rules: parental gate before the paywall and before outbound links, no third-party analytics or ads (we have none). | Kids Category reviews are stricter (Guidelines 1.3 / 5.1.4) and can be opted into later. Google's Families policy will still apply on Play (see [Store compliance](#store-compliance-blockers)). |
+| D9 | Seller name | **Confirm** you're happy with StoryBloom being sold under the same Apple and Google developer accounts as Kivi. The **seller name** on the listing is that account's legal entity. | Kivi's Apple team is `VWU4D8FPH8`. If it's enrolled as Kivi Wellness, StoryBloom would show "Kivi Wellness" as the seller. Moving an app between teams later is possible but tedious. |
+
+---
+
+## What exists today (gap analysis)
+
+| Area | Today | Gap |
+|------|-------|-----|
+| Native shells | Capacitor 8 iOS and Android projects. Bundle and package id `com.shredstack.storybloom`. The shell loads `https://story-bloom.shredstack.net`. Version `1.0` (1). | No `DEVELOPMENT_TEAM` in `project.pbxproj`. No `ITSAppUsesNonExemptEncryption`. No release signing for Android. Never uploaded to either store. |
+| Native permissions | `NSCameraUsageDescription` (scavenger hunt), `NSMicrophoneUsageDescription` (Word Quest), `NSPhotoLibraryAddUsageDescription`. Android `CAMERA`, `RECORD_AUDIO`. | Fine. Android needs `com.android.vending.BILLING`, which the RevenueCat plugin adds. |
+| Auth | Supabase email + password only | No Sign in with Apple needed (Guideline 4.8 only applies if we offer third-party login). |
+| **AI routes** | `generate-story` (Claude Sonnet 4.6 + gpt-image-1) and `ocr` (Replicate): **no auth check** | Anyone can spend our API credit. Must fix before launch. |
+| Other AI routes | `speech/say`, `speech/transcribe`, pet `interact`, pet `generate-image`, scavenger `verify`: logged-in only | None counts usage. None is billing-aware. |
+| Story saving | The client calls `/api/generate-story`, then inserts into `stories` itself (`useStories.createStory`) | The server can't count stories. Deleting a story would hand back a free one. |
+| `rate_limits` table | Exists (2025-12-18 migration), unused. Its policy `WITH CHECK (true)` lets any signed-in user insert rows for any `user_id`. | Replace it with the usage ledger below. |
+| `sourceIllustration.url` | `generate-story` `fetch`es any URL the client sends | A server-side request forgery (SSRF) hole. Accept an illustration **id** and look the URL up server-side. |
+| Billing | None | All of it. |
+| Legal | No privacy policy, terms, or account deletion | Apple 5.1.1(i), 5.1.1(v), 3.1.2. Google data safety and account-deletion URL. |
+| CI | Migration deploy and validate, Claude PR review | No lint/test CI, no store automation. |
+| Staging | None. Production Supabase and Vercel only. | We test with sandbox purchases against production, the same as Kivi. |
+
+One more cost detail: **iOS WKWebView has no Web Speech recognition**. Every Word Quest attempt in the iOS app falls back to `/api/speech/transcribe` (Whisper). It's cheap per call (see below), but it's why native usage costs more than web usage.
+
+---
+
+## Cost per user
+
+### Unit costs (list prices, December 2026; check before launch)
+
+| Action | Model / service | Tokens or units (from the code) | Est. cost |
+|--------|-----------------|------------------------------|-----------|
+| **Story text** | `claude-sonnet-4-6` ($3 / $15 per MTok) | about 900 input tokens (+ about 1,500 when a source illustration is attached); 100–900 output tokens depending on reading level (`max_tokens: 2048`) | **$0.010–0.020** |
+| **Story illustration** | `gpt-image-1`, 1024², `quality: medium` | 1 image per story | **about $0.04–0.05** ⚠️ |
+| Story image storage | Supabase Storage, PNG about 1.5–2 MB | | < $0.001 per month |
+| Pet portrait | `dall-e-3` standard 1024² | 1 per pet create or recustomize | about $0.04 |
+| Pet chat | `claude-haiku-4-5` ($1 / $5) | about 200 in / 40 out | about $0.0004 |
+| Scavenger photo check | `claude-sonnet-4-6` + image | about 2,000 in / 150 out | about $0.008 |
+| Read-aloud transcription | `whisper-1` $0.006/min | 3–5 s clip | about $0.0004 |
+| Word pronunciation (fallback) | `gpt-4o-mini-tts` / `tts-1` | one word, cached by the browser | ≈ $0 |
+| Worksheet OCR | Replicate (`REPLICATE_OCR_MODEL`) | one page | about $0.002–0.01 |
+
+⚠️ OpenAI's current price page no longer lists `gpt-image-1` (it lists `gpt-image-2` at $30 per MTok image output). Check whether `gpt-image-1` is deprecated before launch, and re-price the illustration with whatever model replaces it. **This one number drives most of the cost model.**
+
+**Per story: about $0.06.** Text about $0.015 + image about $0.045.
+
+### Usage profiles (per family account per month)
+
+| | Light | Typical | Heavy (at fair-use cap) |
+|---|---|---|---|
+| New stories | 8 | 25 | 60 |
+| Pet portraits | 1 | 2 | 5 |
+| Pet chats | 20 | 100 | 300 |
+| Scavenger photo checks | 0 | 30 | 100 |
+| Read-aloud clips (Whisper) | 100 | 400 | 1,500 |
+| OCR pages | 0 | 3 | 10 |
+| **AI cost** | **about $0.57** | **about $2.04** | **about $5.37** |
+
+**A free-tier signup that never pays** costs about $0.20 (3 stories) plus the capped games, so **about $0.30–0.50**. At a 5% conversion rate, that's about $6–10 of AI spend per paying customer, roughly one month of margin.
+
+**Fixed costs:** Supabase Pro ($25/mo) and Vercel Pro ($20/mo), if not already on them. The Apple ($99/yr) and Google accounts are already paid for through Kivi. RevenueCat is $0 until $2.5k monthly tracked revenue, then 1%. That's break-even at about 8–15 subscribers.
+
+### Cheaper ways to run the same features (independent of pricing)
+
+1. **Illustration model or quality.** This is the biggest lever. Test the current-generation image model at low or medium quality against today's look.
+2. **Story text on `claude-sonnet-5-5`** ($2 / $10) instead of `claude-sonnet-4-6` ($3 / $15). That's about 33% less on text. The route sends `temperature: 1`, and newer API versions reject sampling parameters, so drop that when upgrading the SDK (currently `@anthropic-ai/sdk ^0.39.0`).
+3. **Pet chat on `claude-haiku-5-5`** ($0.10 / $0.50). About 10× cheaper than Haiku 4.5.
+4. **Store illustrations as WebP**, using `sharp`, which the scavenger route already uses. That's about 5–10× less storage and egress.
+5. **Measure before tuning.** The usage ledger in Phase 1 records model and tokens per call. After 2–4 weeks of real data (shadow mode), re-check this table against the Anthropic and OpenAI dashboards and revisit the price.
+
+---
+
+## Pricing
+
+**StoryBloom Premium:** one entitlement, one subscription group, two products.
+
+| Product id | Period | US price | Store net (15%)¹ | Net per month | Margin, typical ($2.04) | Margin, heavy ($5.37) |
+|-----------|--------|----------|-----------------|---------------|--------------------------|-----------------------|
+| `storybloom_premium_monthly` | P1M | $9.99 | $8.49 | $8.49 | **76%** | 37% |
+| `storybloom_premium_annual` | P1Y | $69.99 | $59.49 | $4.96 | **59%** | −8% |
+
+¹ Apple Small Business Program (check that the shared account is enrolled) and Google Play's subscription rate are both 15%. RevenueCat's 1% only starts above $2.5k MTR.
+
+With the $7.99 / $59.99 fallback:
+
+| Family | Monthly margin | Annual margin |
+|--------|----------------|---------------|
+| Typical | 70% | 52% |
+| Heavy | 21% | −26% |
+
+That's why $9.99 / $69.99 is the recommendation.
+
+**Deliberately left out of v1** (each is a catalog edit later):
+- Free-trial intro offers
+- Family Sharing. Every device signed into the parent's account is already Premium, because the entitlement belongs to the account, not the Apple ID. Turning Family Sharing on can't be undone.
+- Lifetime purchase
+- Per-child pricing
+
+---
+
+## Free tier and paywall rules
+
+| Rule | Spec |
+|------|------|
+| Unit | The **parent account** (Supabase `auth.users.id`), shared across all children and devices |
+| Free allowance | `FREE_STORY_LIMIT = 3` **successful** generations, lifetime |
+| What counts | A generation counts when the story is saved. A failure or timeout doesn't count. **Deleting a story doesn't give it back.** |
+| Free-tier game caps (D3) | `pet_portrait: 1`, `scavenger_verify: 20` while on the free tier |
+| Subscriber fair use (D6) | 60 stories per UTC calendar month and 15 per UTC day. The kid-friendly message says when more unlock. |
+| After the free stories are used | **Open:** Library (read, favorite, delete), the parent area, Settings → Subscription, account deletion, sign out. **Paywalled:** new stories and all games. |
+| Lapsed subscriber | The same as "free stories used". Nothing is deleted. Read to Unlock turns itself off (fail open: [see below](#relationship-to-read-to-unlock)). |
+| Comped account | `billing_comps` row: Premium, no store involvement (D5) |
+| Kill switch | `BILLING_ENFORCEMENT` = `off` / `shadow` / `on` (server env) |
+
+`shadow` mode runs every check, logs what *would* have been blocked, and blocks nothing. It's the default until the store products are approved.
+
+### Access states (single source of truth: `lib/billing/access.ts`)
+
+```ts
+type AccessState =
+  | { kind: 'premium'; source: 'subscription' | 'comp'; productId?: string; store?: Store; expiresAt?: string; willRenew?: boolean }
+  | { kind: 'trial'; freeStoriesUsed: number; freeStoriesLimit: number }
+  | { kind: 'locked'; reason: 'free_stories_used' | 'subscription_expired' }
+
+interface AccessSummary {
+  state: AccessState
+  storiesThisMonth: number        // subscribers only: for the fair-use message
+  monthlyCap: number
+  enforcement: 'off' | 'shadow' | 'on'
+}
+```
+
+`GET /api/billing/access` returns `AccessSummary`. Every gated API route calls `requireAccess(userId, feature)`. When the user is blocked, it returns **HTTP 402** `{ error: 'subscription_required', reason }`, the same contract as Kivi's `plus_required`. The client's fetch helper opens the paywall on any 402.
+
+---
+
+## Architecture
+
+### Data model (new migrations; `supabase migration new …`)
+
+```sql
+-- 1. Subscription state, written ONLY by the RevenueCat webhook (service role).
+--    Same shape as Kivi's `subscriptions`, so the webhook code ports unchanged.
+create table subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users on delete cascade,
+  entitlement_id text not null,          -- 'storybloom_premium'
+  product_id text, store text,           -- app_store | play_store | promotional | rc_billing
+  status text not null,                  -- active | in_grace_period | billing_issue | expired
+  period_start timestamptz, period_end timestamptz,
+  will_renew boolean, rc_user_id text,
+  raw_snapshot jsonb not null default '{}',
+  updated_at timestamptz not null default now(), created_at timestamptz not null default now(),
+  unique (user_id, entitlement_id)
+);
+-- RLS: select own rows; no insert/update/delete policies (service role only).
+
+-- 2. Comps: your family, testers, support goodwill. No store involved.
+create table billing_comps (
+  user_id uuid primary key references auth.users on delete cascade,
+  reason text not null, expires_at timestamptz, created_at timestamptz not null default now()
+);
+-- RLS: select own row; writes via SQL editor / script only.
+
+-- 3. Usage ledger: quota counting AND cost telemetry.
+create table usage_events (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users on delete cascade,
+  child_id uuid references children on delete set null,
+  feature text not null,                 -- story | pet_portrait | scavenger_verify | ocr
+  status text not null,                  -- reserved | succeeded | failed
+  request_id uuid not null,              -- client-generated; makes retries idempotent
+  story_id uuid references stories on delete set null,
+  access_kind text not null,             -- premium | trial (at reservation time)
+  meta jsonb not null default '{}',      -- model ids, input/output tokens, image count, ms
+  created_at timestamptz not null default now(), finished_at timestamptz,
+  unique (user_id, request_id)
+);
+create index on usage_events (user_id, feature, status, created_at desc);
+-- RLS: select own rows; writes only through the functions below.
+
+-- 4. Drop the unused rate_limits table (or at least its WITH CHECK (true) policy).
+```
+
+**Reserving a slot happens atomically in Postgres:**
+
+```
+reserve_usage(p_user_id, p_feature, p_request_id, p_child_id, p_limits jsonb) returns jsonb
+```
+
+1. `pg_advisory_xact_lock(hashtextextended(p_user_id::text, 0))`. Three tabs pressing Generate at once can't get past the limit together.
+2. If a row with this `request_id` exists, return it (retry-safe).
+3. Work out access: an active `subscriptions` row or `billing_comps` row means premium. Otherwise count `succeeded` rows, plus `reserved` rows younger than 10 minutes, against the limits in `p_limits`.
+4. Return `{ allowed, access_kind, reason }`. Insert the `reserved` row when it's allowed, or when the route says enforcement isn't `on`.
+
+`finish_usage(p_id, p_status, p_story_id, p_meta)` marks the row `succeeded` or `failed`.
+
+As built in Phase 1 (`20261215135302_add_usage_events.sql`):
+- `p_limits` is `{ enforce, trial_lifetime, premium_monthly, premium_daily }`, built by `limitsFor(feature, mode)` in `lib/billing/plans.ts`. `enforce` is true only when `BILLING_ENFORCEMENT=on`; that's how "the route says enforcement isn't `on`".
+- The result is `{ id, allowed, recorded, existing, status, story_id, access_kind, reason, feature, used: { lifetime, month, day } }`. `reason` is `trial_limit`, `monthly_cap` or `daily_cap` (Phase 3's `access.ts` maps `trial_limit` to `free_stories_used`).
+- Step 3 is `access_kind := 'trial'` for everyone until Phase 3 `create or replace`s the function with the `subscriptions` / `billing_comps` check (a comment marks the spot). The premium month/day counting is already in place.
+- A row recorded over the limit (enforcement off or shadow) gets `meta.would_block`.
+- `finish_usage` returns a boolean and only moves rows out of `reserved`, so calling it twice is harmless and a late `failed` can't overwrite `succeeded`. `meta` is merged, not replaced.
+- `usage_events` has check constraints on `feature`, `status` and `access_kind`.
+
+**Both functions are executable by `service_role` only:**
+
+```sql
+revoke execute … from public, anon, authenticated
+```
+
+The API route verifies the session with `auth.getUser()`, then calls them with the service-role client. Two reasons:
+- A function that `authenticated` can call through PostgREST would let a signed-in user call `reserve_usage` directly with any limits or enforcement mode.
+- Limits and the `BILLING_ENFORCEMENT` kill switch stay in app code and Vercel env, where the rest of the billing rules live.
+
+**Backfill for D5 (Phase 3, not Phase 1):** one `usage_events` row with status `succeeded` and `meta: {"backfill": true}` for each existing `stories` row, for users who aren't comped.
+
+### Server changes
+
+| File | Change |
+|------|--------|
+| `lib/billing/plans.ts` | Constants: `ENTITLEMENT_ID`, `FREE_STORY_LIMIT`, `FREE_GAME_CAPS`, `MONTHLY_STORY_CAP`, `DAILY_STORY_CAP`, `PAYWALLED_FEATURES` |
+| `lib/billing/access.ts` | `getAccess(supabase, userId): AccessSummary` and `requireAccess(…, feature)` → `Response \| null` (402). Unit-tested on its own (Vitest). |
+| `app/api/billing/access/route.ts` | `GET` → `AccessSummary` |
+| `app/api/generate-story/route.ts` | **Require auth.** The body becomes `{ requestId, childId, customPrompt, illustrationId? }`. Load the child profile and illustration server-side (RLS). Then: `reserve_usage('story')` → generate → **insert the story server-side** → `finish_usage`. Return `{ storyId, story, warning?, replayed? }`. *(Phase 1, done.)* |
+| `app/api/stories/generation/[requestId]/route.ts` | New `GET`: returns `{ status: 'reserved' \| 'succeeded' \| 'failed', story? }` for the caller's own request. The client recovers a story whose connection dropped mid-generation (previously "billed but lost"). *(Phase 1, done.)* |
+| `app/api/ocr/route.ts` | Require auth and record a `usage_events` row (`feature: 'ocr'`, telemetry only) *(Phase 1, done)*. `requireAccess('ocr')` in Phase 3. |
+| pet `generate-image`, scavenger `verify` | `reserve_usage` / `finish_usage` (free-tier caps) |
+| pet `interact`, `speech/*`, sentence-shenanigans, word-rescue, word-quest session routes | `requireAccess` only (cheap; not counted) |
+| `app/api/revenuecat/webhook/route.ts` | Port of Kivi's (see below) |
+| `app/api/account/route.ts` | New `DELETE`: delete the RevenueCat customer (`DELETE /v1/subscribers/{id}`), storage objects, then the auth user. Tell the user the store subscription keeps billing until they cancel it in the store. |
+| `lib/supabase/middleware.ts` | Exempt `/api/revenuecat/webhook` from the auth redirect (it isn't in the protected list today, so just check this). |
+
+### Phase 1 implementation notes
+
+Where the build differs from, or adds to, the plan above:
+
+| Area | As built |
+|------|----------|
+| Modules | `lib/billing/plans.ts` (constants, `getEnforcementMode()`, `limitsFor()`), `lib/billing/reservation.ts` (pure: reserve result + mode → route decision / HTTP), `lib/billing/messages.ts` (402 copy), `lib/billing/usage.ts` (server-only RPC wrappers), `lib/supabase/service.ts` (`createServiceClient()`), `lib/stories/generationRequest.ts` (body validation, profile mapping), `lib/stories/generationStatus.ts` and `lib/stories/recovery.ts` (client/server status logic and the polling loop), `lib/services/story-generator.ts` (the prompt and image code moved out of the route unchanged, plus telemetry). All pure parts have Vitest tests. |
+| Ledger unavailable | If `reserve_usage` errors (for example the app deploys before the migration), `off` and `shadow` **fail open**: the story is generated and saved without a ledger row. `on` fails closed with 503 `usage_unavailable`. |
+| Repeated `requestId` | Succeeded → the saved story is returned (`replayed: true`) with no new generation. Still `reserved` → 409 `generation_in_progress` (the client polls). Failed, or its story was deleted → 409 `request_already_used` (the client starts a new attempt with a new id). |
+| Old clients | A cached tab still posting the old body (`childName`, `sourceIllustration`, …) gets 400 `client_outdated` with "StoryBloom was just updated. Please refresh the page and try again." The old client shows that text as is. |
+| Illustration (SSRF) | No URL is fetched. The route loads the `custom_illustrations` row by id under RLS, checks that `storage_path` sits in the user's own folder, and downloads it from the `user-uploaded-story-illustrations` bucket with the Storage API. If the image can't be loaded or isn't JPEG/PNG/GIF/WebP, the story is written from the title and description, as the old fallback did. |
+| Story insert | Uses the service-role client, after the child's ownership was checked under RLS, because the user's access token can expire during a 30–300 s generation. |
+| Telemetry (`meta`) | `text_model`, `input_tokens`, `output_tokens`, `stop_reason`, `image_model`, `image_size`, `image_quality`, `images_requested`, `images_generated`, `image_usage` (OpenAI's image `usage`), `source_illustration`, `source_illustration_image_attached`, `duration_ms`, `enforcement`, and `error` on failure. OCR rows carry `model`, `image_bytes`, `duration_ms`. |
+| Recovery | 404 `not_found` when no row exists (or before the migration lands). A `reserved` row older than `maxDuration` + 60 s (6 min) reads as `failed`. The client polls every 4 s until `start + 330 s` (at least 15 s more), and stops after 20 s of 404s. |
+| Input limits | `customPrompt` is capped at 2,000 characters. |
+| `stories` insert policy | **Kept for now.** The new client no longer inserts stories, but dropping the policy in the same release would break the old client if the migration lands before the app deploy. Drop it in Phase 3, once old tabs are gone. |
+| `rate_limits` | Dropped in its own migration, `20261215135305_drop_rate_limits.sql`. Nothing in the repo read it. |
+| SQL checks | `scripts/verify-usage-ledger.sh` runs the concurrency, idempotency, grant and RLS checks against StoryBloom's local DB container. |
+
+**Webhook: port Kivi's, with one fix.**
+
+- Authenticate with a bearer shared secret compared in constant time (`REVENUECAT_WEBHOOK_SECRET`; 403 when it's empty).
+- Then **re-fetch the subscriber snapshot** with `GET /v1/subscribers/{app_user_id}` and `REVENUECAT_SECRET_KEY`, and upsert `subscriptions` on `(user_id, entitlement_id)`. Re-fetching handles out-of-order events and plan changes.
+- **Set `REVENUECAT_SECRET_KEY` in production from day one.** Kivi's production runs without it, and its event-only fallback marks `CANCELLATION` as expired immediately. That's wrong: a cancelled subscriber is paid through `expiration_at`.
+- No Inngest. The work is one HTTP GET plus one upsert, so do it inline. Return 5xx on failure so RevenueCat retries.
+- Accept sandbox events. App Review and TestFlight purchases are sandbox, they write production rows, and those rows expire on their own.
+
+### Client changes
+
+| Piece | Location | Notes |
+|-------|----------|-------|
+| RevenueCat bootstrap | `lib/revenuecat/client.ts` | Port Kivi's.<br>• `initRevenueCat(userId)` (memoized, no-op off native) calls `Purchases.configure({ apiKey: isIOS ? NEXT_PUBLIC_RC_IOS_API_KEY : NEXT_PUBLIC_RC_ANDROID_API_KEY, appUserID: userId })`. The app user id is always the Supabase user id: never anonymous, never `logIn`.<br>• Gate it on `Capacitor.isPluginAvailable('Purchases')`, because the web layer can reach a binary that doesn't have the plugin. |
+| Purchase helpers | `lib/revenuecat/purchase.ts` | Port: `getOffering`, `purchasePackage`, `restorePurchases`, `packageForProduct` |
+| Confirm after purchase | `lib/billing/confirmEntitlement.ts` | Port Kivi's backoff poll of `/api/billing/access` (about 30 s), with an optimistic unlock and a Restore toast if it times out |
+| `useAccess()` | `lib/hooks/useAccess.ts` | Reads `/api/billing/access`. Exposes `openPaywall(surface)`. |
+| `PaywallSheet` | `components/billing/PaywallSheet.tsx` | One reusable sheet.<br>• It sits **behind the parental gate**: `ParentPinGate` when a PIN is set, otherwise `GrownUpMathGate`.<br>• Native: store `priceString`s, monthly and annual cards, Subscribe, **Restore purchases**, and `SubscriptionTerms`.<br>• Web: "Subscribe in the StoryBloom app" with App Store and Google Play badges, plus "Already subscribed? Sign in to the app with this same account." |
+| `SubscriptionTerms` | `components/billing/SubscriptionTerms.tsx` | Apple 3.1.2 auto-renew wording plus Terms and Privacy links, under every call to action |
+| `SubscriptionSettings` | `components/billing/SubscriptionSettings.tsx` | In the parent area: plan, renewal date, a "Manage" link (`itms-apps://apps.apple.com/account/subscriptions` or `https://play.google.com/store/account/subscriptions`), Restore, and the free stories left |
+| `FreeStoriesBadge` | `components/billing/FreeStoriesBadge.tsx` | "2 free stories left" on the dashboard Generate button |
+| Lock states | dashboard Generate, games hub, game entry pages | Show a lock and open the paywall. The server's 402 is the real enforcement; this is just UX. |
+| Sign-out | wherever `supabase.auth.signOut()` is called | Call `Purchases.logOut()` first, as Kivi's `signOutEverywhere()` does, so the next parent on a shared iPad doesn't inherit Premium |
+| Legal pages | `app/privacy/page.tsx`, `app/terms/page.tsx` | Public, linked from auth, the paywall and settings |
+
+The **IAP paywall must never render on web, and the web "subscribe in the app" copy must never render on native.** Branch on `Capacitor.isNativePlatform()` in one place, `PaywallSheet`. The native app loads the same site, so getting this wrong is a Guideline 3.1.1 rejection.
+
+---
+
+## Store catalog as code (port of Kivi's `scripts/store-sync`)
+
+### Catalog
+
+```ts
+// lib/billing/store-catalog.ts
+export const STORE_CATALOG: StoreCatalog = {
+  appBundleId: 'com.shredstack.storybloom',
+  locales: ['en-US'],
+  markets: ['US'],
+  groups: [{ key: 'premium', appleReferenceName: 'StoryBloom Premium', entitlement: 'storybloom_premium' }],
+  products: [
+    sold('storybloom_premium_monthly', 'premium', 'P1M', { usd: 9.99 }, 1),
+    sold('storybloom_premium_annual',  'premium', 'P1Y', { usd: 69.99 }, 1),
+  ],
+  offerings: [{ id: 'storybloom_premium', current: true, packages: [
+    { key: '$rc_monthly', product: 'storybloom_premium_monthly' },
+    { key: '$rc_annual',  product: 'storybloom_premium_annual'  },
+  ] }],
+}
+```
+
+Both products start as `status: 'draft'` and flip to `for_sale` in the launch PR. Play base plans are `monthly` and `annual`, so RevenueCat's Play store identifiers are `storybloom_premium_monthly:monthly` and so on.
+
+**Port deltas from Kivi:**
+- Make `cad` optional, or turn prices into `Record<Market, number>`, since we're US only.
+- One group instead of two.
+- Drop the `kivi_pro` and trainer rules.
+- Change the `RC_WEBHOOK_URL` constant to `https://story-bloom.shredstack.net/api/revenuecat/webhook`.
+- Store listing copy is built from a new `lib/brand.ts` (name, subtitle, perk list) instead of hand-typed text.
+
+### Files to port (`~/KiviWellnessApp` → `story-bloom`)
+
+| Kivi | StoryBloom | Change |
+|------|-----------|--------|
+| `src/lib/billing/{store-catalog,store-catalog-schema,store-listing,ids}.ts` | `lib/billing/…` | Catalog above; schema rules minus pro and trainer |
+| `scripts/store-sync/*` (+ `__tests__`) | `scripts/store-sync/*` | Constants only (bundle id, webhook URL, markets) |
+| `scripts/store-release/*` (+ `__tests__`) | `scripts/store-release/*` | No watch app or Garmin targets. Keystore alias `storybloom-upload`. Team id. |
+| `scripts/native-version.ts`, `scripts/lib/native-versions.ts` | same | Single iOS target |
+| `store-assets/{app-review,listing,release-notes,review}/` | same | New StoryBloom copy and screenshots |
+| `.github/workflows/sync_store_catalog.yml`, `store_catalog_drift.yml`, `release_native.yml`, `promote_play_production.yml` | same | Repo, workflow refs, Xcode version |
+| `ci.yml` store-catalog jobs | **new** `.github/workflows/ci.yml` | StoryBloom has no lint/test CI yet. Add `lint`, `tsc --noEmit`, `vitest`, plus the store-catalog plan job. |
+| `ExportOptions.plist` | `ios/App/ExportOptions.plist` | `teamID` |
+
+New dev dependencies: `tsx`, `zod`, `jose`, `google-auth-library`. New runtime dependency: `@revenuecat/purchases-capacitor` (Kivi runs `^13.7.0` on Capacitor 8.5; StoryBloom is on 8.4, so bump Capacitor too).
+
+`package.json` scripts, the same names as Kivi:
+- `store:sync`, `store:sync:apply`, `store:secrets`
+- `store:review`, `store:review-items`, `store:listing`
+- `store:release:{plan,android,android:production,ios,ios-listed,ios-prune-dev-certs,secret}`
+- `native:version`
+
+### How it runs (identical contract to Kivi)
+
+1. **PR touches the catalog:**
+   - `ci.yml` runs the catalog unit tests.
+   - It runs `store:sync -- --keys read --require all --fail-on blockers --markdown store-plan.md` with the `store-read` environment's read-only keys.
+   - It posts a sticky **Store catalog plan** comment with hidden change fingerprints.
+2. **Merge to `main`:**
+   - `sync_store_catalog.yml` signs in to GCP keylessly (OIDC → Workload Identity → `storybloom-catalog-sync@`) and reads the write keys from Secret Manager.
+   - It re-plans live and **refuses any change the PR comment didn't show**.
+   - It applies Apple → Google → RevenueCat, then re-reads and fails if drift remains.
+   - It runs `store:review-items -- --apply` to stage new products and groups into a draft App Review submission. It **never presses Submit**.
+3. **Daily at 14:00 UTC:** `store_catalog_drift.yml` opens or updates a "Store catalog drift" issue. It never reverts anything.
+4. **Never destructive.** Nothing is deleted, archived or deactivated. Unknown console objects are reported as `extra`.
+
+**What stays manual** (all in the runbook):
+- RevenueCat apps and their store credentials
+- The webhook's existence and its Authorization header (`store:secrets` sets the header)
+- RevenueCat secret keys
+- Paid-apps agreements, tax and banking (already done on the shared accounts; check)
+- **The first Play bundle**
+- Pressing Submit for Review
+- **App Store Server Notifications and Play Real-Time Developer Notifications pointed at RevenueCat.** Kivi never configured these; StoryBloom should.
+
+---
+
+## Native release pipeline (port of Kivi's `release_native.yml`)
+
+**Trigger:** a push to `main` that changes `ios/App/App.xcodeproj/project.pbxproj`, `android/app/build.gradle`, `store-assets/listing/**`, `store-assets/app-review/**` or `lib/brand.ts`, or a manual dispatch (`platform`, `android_track`, `dry_run`).
+
+| Job | What it does |
+|-----|--------------|
+| `plan` | Validates release notes and listing; asks each store whether this version or build exists |
+| `android` | `cap sync android` → keystore from Secret Manager → `bundleRelease` → verify signature and versionCode → upload to Play **alpha** (closed testing) |
+| `ios` | `cap sync ios` → prune CI dev certs → `xcodebuild archive -allowProvisioningUpdates` with the **App Store Connect API key (cloud-managed signing; no certificates, profiles or fastlane match)** → `-exportArchive` uploads |
+| `testflight` | Waits for the build to process → "What to Test" → prepares the App Store version, attaches the build, writes review notes. Never submits. |
+| `listing` / `review-notes` | Diff-only sync of store copy from `store-assets/listing/en-US/*.txt` |
+| `report` | Opens a "Store release failed" issue on failure |
+
+**Releasing:**
+1. Run `npm run native:version` (bumps both build numbers).
+2. Edit `store-assets/release-notes/en-US.txt`, then merge.
+3. CI puts the build in TestFlight and Play closed testing.
+4. You press Submit for Review in App Store Connect.
+5. You run **Promote Android to production** (`promote_play_production.yml`, allowlisted to `sarahdorich`, typed confirmation, staged rollout).
+
+**Day-to-day web changes need none of this.** The shell loads the production site, so the paywall, prices, copy and features ship with a Vercel deploy. A new binary is only needed for native plugin changes: the RevenueCat plugin now, and the Screen Time extensions later.
+
+**Identities:** three separate Google service accounts, each in its own Workload Identity pool, each locked to `shredstack/story-bloom` + `refs/heads/main` + one workflow file:
+
+| Identity | Can do | Secrets it can read |
+|----------|--------|---------------------|
+| `storybloom-catalog-sync@` | Play: manage store presence, view app | `asc-catalog-private-key`, `revenuecat-config-api-key` |
+| `storybloom-store-release@` | Play: view, release to testing tracks, manage testing tracks, manage store presence | `android-upload-keystore`, `android-keystore-password`, `android-key-password`, `asc-release-private-key` |
+| `storybloom-play-production@` | Play: view, release to production | none |
+
+Why not GitHub secrets: on GitHub Free, a workflow on any branch can read repository secrets. Kivi's design limits signing and write keys to `main`. **The Kivi identities can't be reused.** The repos live in different GitHub orgs (`Kivi-Wellness` and `shredstack`), and each provider condition pins one `repository_id`. Use a **new GCP project** (`storybloom-release`) so the two apps' keys and IAM stay separate.
+
+**App Store Connect keys** are team-scoped, so the shared Apple team's keys could technically serve both apps. Create **new StoryBloom-named keys** anyway (read, catalog-write as App Manager, release as Admin), so either app's CI can be revoked without breaking the other. Every team key can still touch every app in the team; Apple has no per-app scoping.
+
+---
+
+## Store compliance blockers
+
+| Item | Requirement | Plan |
+|------|-------------|------|
+| Privacy policy | Apple 5.1.1(i); Play data safety | `/privacy`. Must disclose:<br>• Children's names, ages and appearance details sent to Anthropic and OpenAI<br>• Scavenger photos sent to Anthropic<br>• Read-aloud audio sent to OpenAI Whisper<br>• Worksheet photos sent to Replicate<br>• Purchase data in RevenueCat<br>• Retention, and deletion on request |
+| Terms of use | Apple 3.1.2 (auto-renewing subscriptions) | `/terms`. Also set the EULA link in App Store Connect, or use Apple's standard EULA plus a link in the description. |
+| Account deletion | Apple 5.1.1(v); Play account-deletion URL | Parent area → Delete account (PIN-gated) plus a web URL for Play |
+| Paywall disclosures | 3.1.1 Restore; 3.1.2 price, period, auto-renew wording, Terms and Privacy links | `PaywallSheet` and `SubscriptionTerms` |
+| Parental gate | 1.3 / 5.1.4 (kids-directed); Families policy | Gate before the paywall and before outbound links |
+| Guideline 4.2 (web wrapper) | Show native value | The review notes list native features:<br>• Camera scavenger hunt<br>• Microphone read-aloud<br>• Haptics<br>• Orientation lock and immersive kid mode<br>• IAP<br>• Offline fallback<br>• Read to Unlock (Screen Time), when it ships |
+| First subscriptions | Must be submitted **with an app version**, or the version is rejected under 2.1(b) | `store:review-items` stages both together |
+| Demo account | Required | A fresh, **non-comped** account that still has its free stories. Add `scripts/reset-demo-account.ts` to clear its `usage_events`. Review notes also say: "story generation takes 30–90 s". |
+| Export compliance | | `ITSAppUsesNonExemptEncryption = false` in Info.plist |
+| Age rating / audience | | Apple: 4+, Education. Play: the target audience will include under-13s, so the **Families policy applies**: no non-certified ad or analytics SDKs (we have none; the RevenueCat billing SDK is fine), privacy policy, accurate data safety form, teacher-approved not required. |
+| Privacy labels | Apple App Privacy; Play data safety | Linked to the user: contact info (email), user content (stories, photos, audio), purchases. Not used for tracking. |
+
+---
+
+## Rollout plan
+
+The order matters. **Enforcement can't go `on` on the web before Premium can be bought in the app**, because with D4 the web can't sell it.
+
+| Phase | Ships | Visible to users? | Effort (solo, rough) |
+|-------|-------|-------------------|----------------------|
+| **1. Lock down AI spend** ✅ Implemented (2026-12-15) | Auth on `generate-story` and `ocr`. `usage_events` with `reserve_usage`/`finish_usage`. Server-side story insert with `requestId` idempotency and recovery. Illustration by id (SSRF fix). Drop `rate_limits`. `BILLING_ENFORCEMENT=off`. Cost telemetry in `meta`. | No | 2–3 days |
+| **2. Compliance** | `/privacy`, `/terms`, account deletion, `Purchases.logOut` hook point | Yes, small | 1–2 days |
+| **3. Billing backend + catalog** | `subscriptions`, `billing_comps`, webhook, `/api/billing/access`, `requireAccess` on all routes, D5 backfill and comps. Port `store-sync`, the catalog, and `ci.yml`. First catalog apply. `BILLING_ENFORCEMENT=shadow`. | No | 3–5 days |
+| **4. Native release pipeline + paywall UI** | Port `store-release` and the workflows. RevenueCat plugin. `PaywallSheet`, settings, badges, lock states (visible only under `shadow`/`on`). First TestFlight and Play closed-testing builds. Sandbox test matrix. | Testers only | 4–6 days + Apple processing |
+| **5. Launch** | Submit app version + subscriptions → approval → publish iOS, promote Android → flip products to `for_sale` → **`BILLING_ENFORCEMENT=on`** | Yes | 1 day + review wait |
+| **6. Later / optional** | Web purchasing with RevenueCat Web Billing (Stripe; we become merchant of record, so Stripe Tax): a 4th adapter in `store-sync`, plus a web branch in `PaywallSheet`. Intro trials. More markets. | | 3–5 days |
+
+Shadow mode runs from Phase 3 until launch. It answers "how many families would hit the cap?" and "what does a story really cost?" with real numbers before the price is locked in. Prices can still change freely while products are `draft`.
+
+---
+
+## Relationship to Read to Unlock
+
+Notes from reviewing [screen-time-reading-gate.md](screen-time-reading-gate.md) against this plan:
+
+1. **For your own kids it doesn't need any of this.**
+   - The development Family Controls entitlement works on development-signed builds installed from Xcode on your kids' iPads.
+   - Those builds are tied to the paid team's profile and need a reinstall when it expires (yearly).
+   - Comp your family (D5) and the paywall never applies.
+   - So the spike (its Phase 2) can start now, in parallel.
+2. **CI signing interaction.** Once the Family Controls targets (main app capability + 3 extensions) are in the Xcode project, `release_native.yml`'s archive needs the **distribution** Family Controls entitlement for all four bundle ids. Until Apple approves it, keep the extensions and the capability **out of the Release configuration**, using a separate scheme or build setting. Otherwise every CI release fails at signing. Request the entitlement as soon as Phase 4 creates the bundle ids.
+3. **Make it a Premium feature, and fail open on lapse.** When access becomes `locked`, the app calls `ReadingGate.disable()` (clear shields, stop monitoring). The shield extension also stops shielding if the App Group `state.json` says the gate is disabled. A lapsed payment should never lock a child out of YouTube Kids. That's the same "fail open" principle the proposal already argues for.
+4. **App Review leverage.** Read to Unlock is the strongest answer to Guideline 4.2. If the first submission is rejected as a web wrapper, shipping Read to Unlock (even in its simplest form) is the plan B.
+5. **Reading minutes for locked accounts.** A lapsed account can still re-read Library stories. Decide whether those minutes count toward unlocking. Simplest: Read to Unlock is off whenever access is `locked`, so the question never comes up.
+
+---
+
+## Testing
+
+- [ ] Unit (Vitest):
+  - `access.ts` state machine (trial → locked → premium → lapsed; comp; fair-use caps; enforcement modes)
+  - The catalog schema
+  - `store-sync` `plan()`
+  - Webhook snapshot → row mapping, including CANCELLATION staying active until `expires_date`
+- [ ] SQL: `reserve_usage` under concurrency. Fire 5 parallel calls from a trial user with 2 used; exactly 1 succeeds. A repeated `request_id` returns the same row.
+- [ ] Route: `generate-story` without auth → 401; locked → 402; with a lost connection, the recovery endpoint returns the story.
+- [ ] Sandbox matrix (iOS + Android):
+  - Buy monthly, buy annual, upgrade monthly→annual, cancel (stays Premium until expiry), expire, restore on a second device
+  - Sign out → sign in as another parent (no inherited Premium)
+  - Bought on iOS → Premium on web and Android
+- [ ] Shadow mode in production for at least 1 week before `on`: compare the "would block" logs and the per-story cost from `usage_events.meta` against this doc.
+- [ ] `release_native.yml` `dry_run` passes before the first real release.
+
+---
+
+## Sources
+
+- KiviWellnessApp:
+  - Runbooks: `docs/runbooks/paywalls-go-live.md`, `docs/runbooks/store-release.md`
+  - Code: `scripts/store-sync/`, `scripts/store-release/`, `src/lib/billing/`, `src/lib/revenuecat/`, `src/app/api/revenuecat/webhook/route.ts`
+- Claude pricing: Anthropic model table (Sonnet 4.6 $3/$15, Sonnet 5.5 $2/$10, Haiku 4.5 $1/$5, Haiku 5.5 $0.10/$0.50 per MTok)
+- [OpenAI API pricing](https://developers.openai.com/api/docs/pricing): whisper-1 $0.006/min, tts-1 $15/1M chars, gpt-image-2 $30/MTok image output. gpt-image-1 isn't listed anymore.
+- [RevenueCat pricing](https://www.revenuecat.com/pricing): free to $2.5k monthly tracked revenue, then 1%
+- Comparable app pricing: [Epic vs Reading Eggs comparison](https://pastory.app/articles/epic-vs-reading-eggs/), [Reading Eggs pricing](https://readingeggs.com/pricing/), [Reading Eggs cost 2026](https://brighterly.com/blog/reading-eggs-cost)
+- [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/): 2.1(b), 3.1.1, 3.1.2, 3.1.3(b), 4.2, 5.1.1, 1.3

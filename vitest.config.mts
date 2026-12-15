@@ -2,8 +2,9 @@ import { defineConfig } from 'vitest/config'
 import { fileURLToPath } from 'node:url'
 
 /**
- * Scoped deliberately to the pure modules: lib/reading/*, lib/games/* and
- * lib/utils/*.
+ * Scoped deliberately to the pure modules: lib/reading/*, lib/games/*,
+ * lib/utils/*, lib/billing/*, lib/stories/* and the pure helpers in
+ * lib/services/* (tests there must not touch the network).
  *
  * Those modules are pure — no React, no DOM, they take plain rect objects or
  * plain strings rather than elements — which is exactly what makes this a
@@ -18,6 +19,9 @@ export default defineConfig({
       'lib/reading/*.test.ts',
       'lib/games/*.test.ts',
       'lib/utils/*.test.ts',
+      'lib/billing/*.test.ts',
+      'lib/stories/*.test.ts',
+      'lib/services/*.test.ts',
     ],
   },
   resolve: {
