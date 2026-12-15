@@ -23,7 +23,8 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned to match deploy_database_migrations.yml; bump deliberately.
+          version: 2.113.0
 
       - name: Verify migration files
         run: |

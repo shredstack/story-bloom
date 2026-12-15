@@ -27,7 +27,9 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned: CLI v3 rejects the [inbucket] section in supabase/config.toml.
+          # Keep in sync with the local CLI version; bump deliberately.
+          version: 2.113.0
 
       - name: Check migration status before deployment
         env:
