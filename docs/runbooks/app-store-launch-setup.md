@@ -1,0 +1,425 @@
+# Runbook: one-time setup for the App Store / Play launch, subscriptions and store CI
+
+This covers the manual steps the automation can't do: business accounts, keys, identities and first uploads. After these, products, prices, listings and builds are driven from code (see [the spec](../proposals/app-store-launch-and-subscriptions.md)). It's adapted from KiviWellness's `docs/runbooks/paywalls-go-live.md` and `docs/runbooks/store-release.md`, which have more background on any step.
+
+**Facts this runbook assumes:**
+
+| Thing | Value |
+|-------|-------|
+| Bundle id / package name | `com.shredstack.storybloom` (permanent) |
+| GitHub repo | `shredstack/story-bloom`, repo id **`1117128974`**. **Public**, org on GitHub Free. |
+| Apple Developer / App Store Connect | Same team as KiviWellness (`VWU4D8FPH8`). Check this in step 1. |
+| Google Play Console | Same developer account as KiviWellness |
+| RevenueCat | **New** account / project for StoryBloom |
+| Google Cloud project (CI keys) | **New**: `storybloom-release` (the Kivi identities are pinned to the Kivi repo and can't be reused) |
+| Entitlement / offering | `storybloom_premium` |
+| Products | `storybloom_premium_monthly`, `storybloom_premium_annual` |
+| Webhook | `https://story-bloom.shredstack.net/api/revenuecat/webhook` |
+| Local key folder | `~/.storybloom/keys/` (outside the repo, never committed) |
+
+**This repo is public.** Never commit a key, `.env*`, the demo account password, or a keystore. Never paste one into a PR, an issue or a chat. Public repos also get free GitHub Actions minutes, macOS runners included.
+
+Steps 1–3 take calendar days (agreements, Google's permission lag, Apple processing), so start them early. Each step lists what it unblocks.
+
+---
+
+## 0. Before you start (once per machine)
+
+- [ ] Install the tools:
+  ```bash
+  brew install --cask gcloud-cli
+  brew install gh
+  ```
+  Open a new terminal tab afterwards.
+- [ ] Sign in to GitHub: `gh auth login`, as an account with admin access to `shredstack/story-bloom`.
+- [ ] Create the key folder: `mkdir -p ~/.storybloom/keys && chmod 700 ~/.storybloom/keys`
+- [ ] Have Xcode (the version `release_native.yml` pins) and Android Studio installed. You'll do one manual upload per store.
+
+---
+
+## 1. Business prerequisites (check; days if anything is missing)
+
+**Unblocks:** products loading at all, even in sandbox.
+
+**Seller name decision (spec D9).** The App Store and Play listings show the *developer account's* legal name as the seller. In App Store Connect → Business, and in Play Console → Settings → Developer account, check the legal entity. If it says Kivi Wellness and you don't want StoryBloom sold under that name, **stop here** and decide on a separate account before creating app records. Moving an app later is painful.
+
+**Apple** (App Store Connect → Business):
+- [ ] **Paid Apps agreement** is *Active*.
+- [ ] Tax forms and banking are *Active*. These are shared with Kivi, so they should already be done.
+- [ ] **App Store Small Business Program**: confirm enrolled (15% commission). Enrollment is per account.
+
+**Google** (Play Console):
+- [ ] A **payments profile** is linked (Setup → Payments profile).
+- [ ] Tax info is complete.
+- [ ] Note the account type and creation date. A **personal** developer account created after Nov 2023 must run a **closed test with 12+ testers for 14 days** before it can apply for production. If that applies, start recruiting testers now; it's the longest lead time in this runbook.
+
+---
+
+## 2. Create the app records
+
+**Unblocks:** everything else.
+
+### Apple
+
+1. [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/identifiers/list) → Identifiers → **+** → App IDs → App.
+   - Bundle ID **explicit** `com.shredstack.storybloom`, description "StoryBloom".
+   - Capabilities: **In-App Purchase** (on by default). Don't add Family Controls yet ([Read to Unlock](../proposals/screen-time-reading-gate.md) is separate).
+2. App Store Connect → Apps → **+** → New App.
+   - Platform iOS, name **StoryBloom**. If the name is taken, use something like "StoryBloom: Kids Reading". Name and subtitle come from `lib/brand.ts` afterwards.
+   - Language English (U.S.), bundle id from step 1, SKU `storybloom-ios`, user access Full.
+3. App Information:
+   - Category **Education**. Don't opt into the Kids Category (spec D8).
+   - Fill in the **age rating** questionnaire; it should come out 4+.
+   - Content rights: "does not contain third-party content".
+4. App Privacy:
+   - Privacy policy URL `https://story-bloom.shredstack.net/privacy`. The page ships in spec Phase 2; it must be live before you submit.
+   - Answer the data types as listed in the spec's [Store compliance](../proposals/app-store-launch-and-subscriptions.md#store-compliance-blockers) table.
+5. Xcode, one time, committed in a PR:
+   - Open `ios/App/App.xcworkspace` → target App → Signing & Capabilities → **Automatically manage signing**, Team = the shared team.
+   - This writes `DEVELOPMENT_TEAM` into `project.pbxproj`; CI's cloud-managed signing needs it.
+   - Also check that `ITSAppUsesNonExemptEncryption` = `NO` is in `Info.plist` (the Phase 4 PR adds it).
+6. Sandbox testers (Users and Access → Sandbox): the existing Kivi testers work for StoryBloom too. Their storefront must be **United States**.
+
+### Google Play
+
+1. Play Console → **Create app**.
+   - Name StoryBloom, default language en-US, App, **Free** (subscriptions are in-app; "Free" is correct), and accept the declarations.
+2. **App content**:
+   - Privacy policy URL.
+   - **App access**: provide the demo account (see step 9).
+   - **Ads**: No.
+   - **Target audience and content**: include the real ages (3–12 and parents). This puts the app under the **Families policy**; answer its questions honestly.
+   - **Data safety**: matches the privacy policy.
+   - **Account deletion URL**: `https://story-bloom.shredstack.net/account/delete` (spec Phase 2).
+   - Content rating questionnaire.
+3. Setup → **App integrity → Play App Signing**: use Google-generated app signing key (the default). We only hold the **upload** key (step 6).
+
+---
+
+## 3. RevenueCat project
+
+**Unblocks:** the catalog sync's RevenueCat half, the SDK keys, and the webhook.
+
+1. Create the account / project **StoryBloom**. Note the project id: the `proj…` part of the dashboard URL.
+2. Project settings → Apps → **+ App Store app**.
+   - Bundle id `com.shredstack.storybloom`.
+   - **App-Specific Shared Secret**: App Store Connect → the StoryBloom app → App Information → App-Specific Shared Secret → Manage → Generate.
+   - **In-App Purchase key**: App Store Connect → Users and Access → Integrations → **In-App Purchase** → +. Name "RevenueCat StoryBloom". Download the `.p8` into `~/.storybloom/keys/` and upload it to RevenueCat.
+   - **App Store Connect API key** for RevenueCat: Integrations → Team Keys → + "RevenueCat StoryBloom", role **App Manager**. Upload it, with its issuer id.
+   - **App Store Server Notifications** (Kivi never set this up): RevenueCat shows a URL in the app's settings. Paste it into App Store Connect → the app → App Information → App Store Server Notifications → **Production and Sandbox** URLs, **Version 2**. Renewals and refunds then reach RevenueCat in seconds, not on the next app open.
+3. Project settings → Apps → **+ Play Store app**.
+   - Package `com.shredstack.storybloom`.
+   - Service account JSON: GCP project `storybloom-release` (create it in step 5.1 first if needed) → IAM → Service Accounts → create `revenuecat-play@` → Keys → JSON. Then Play Console → **Users and permissions → Invite** that email → app StoryBloom → *View app information*, *View financial data*, *Manage orders and subscriptions*. Upload the JSON to RevenueCat. Google can take up to a day to honor new permissions.
+   - **Real-time developer notifications**: in the Play app's settings, use RevenueCat's "Connect to Google" flow to create the Pub/Sub topic. Paste the topic into Play Console → Monetization setup → Real-time developer notifications. Send a test notification.
+4. Each app's settings → **Sandbox testing access: anybody**. Apple's reviewer buys in sandbox with an account you don't control.
+5. API keys:
+   - Public SDK keys `appl_…` and `goog_…`. `store:secrets` reads these itself in step 8.
+   - **+ New secret API key**, **v2**, Project Configuration **Read & Write**. Save it as `REVENUECAT_CONFIG_API_KEY` in `.env.local`. This is the catalog write key.
+   - **+ New secret API key**, **v2**, Project Configuration **Read only** → `REVENUECAT_READ_API_KEY`. This is the PR plan and drift key.
+   - The **v1 secret key** (`sk_…`, there's no API to create one) → save to `~/.storybloom/keys/revenuecat-sk.txt`. This becomes `REVENUECAT_SECRET_KEY` for the webhook's subscriber snapshots. **Set it in production; Kivi didn't** (see the spec).
+6. Integrations → **Webhooks → + Add**.
+   - URL `https://story-bloom.shredstack.net/api/revenuecat/webhook`, environment **both**, all events, all apps.
+   - Leave Authorization blank: `store:secrets` sets it in step 8.
+   - Create exactly one webhook. The sync reports duplicates.
+
+---
+
+## 4. App Store Connect keys for the sync and CI
+
+**Unblocks:** catalog sync (Apple half) and the iOS release job.
+
+App Store Connect → Users and Access → Integrations → **Team Keys → +**. Apple shows each `.p8` only once; save them to `~/.storybloom/keys/`. The **Issuer ID** is at the top of the page.
+
+| Key name | Role | Used for | Goes to |
+|----------|------|----------|---------|
+| `StoryBloom catalog` | **App Manager** | `store:sync:apply` and the merge job | `.env.local` `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_PATH`; Secret Manager `asc-catalog-private-key` |
+| `StoryBloom read` | **Developer**; if it can't read pricing, try **Marketing** | PR plans and the daily drift check | GitHub env `store-read` |
+| `StoryBloom release` | **Admin**. Cloud-managed distribution signing needs Admin, or a role with "Access to Cloud Managed Distribution Certificate". | `release_native.yml` | `.env.local` `ASC_RELEASE_*`; Secret Manager `asc-release-private-key` |
+
+Team keys can reach **every** app in the team, Kivi included. Separate StoryBloom keys mean you can revoke one app's CI without breaking the other.
+
+**Test the read key's role:**
+1. Put it in `.env.local` as `ASC_READ_KEY_ID`, `ASC_READ_ISSUER_ID`, `ASC_READ_PRIVATE_KEY_PATH`.
+2. Run `npm run store:sync -- --only apple --keys read`.
+3. If it prints the same plan as the write key, it works.
+4. If it says "couldn't read" for every role, follow Kivi's fallback: `--require google,revenuecat` in `ci.yml` and `store_catalog_drift.yml`, and apply Apple changes by hand.
+
+---
+
+## 5. Google Cloud: keyless CI identities and Secret Manager
+
+**Unblocks:** the merge-time catalog apply, Android signing in CI, and Play production promotion.
+
+Why: on GitHub Free, any branch's workflow can read repository secrets. Write and signing keys therefore live in Secret Manager, and Google hands them only to a GitHub OIDC token for **this repo + `main` + one specific workflow file**.
+
+### 5.1 Project and APIs
+
+```bash
+gcloud auth login
+gcloud projects create storybloom-release --name="StoryBloom release"
+# Link billing (Secret Manager needs it; usage stays in the free tier):
+#   console.cloud.google.com/billing/linkedaccount?project=storybloom-release
+#   and add a $5 budget alert under Billing → Budgets & alerts.
+gcloud config set project storybloom-release
+gcloud billing projects describe storybloom-release   # must say billingEnabled: true
+PROJECT_NUMBER=$(gcloud projects describe storybloom-release --format='value(projectNumber)')
+REPO_ID=1117128974
+gcloud services enable iamcredentials.googleapis.com sts.googleapis.com secretmanager.googleapis.com androidpublisher.googleapis.com
+```
+
+`gcloud` commands from here on assume `PROJECT_NUMBER` and `REPO_ID` are set in the same terminal. Re-run the last three lines of 5.1 if you open a new one.
+
+### 5.2 The three identities
+
+Each gets its **own pool**. The binding trusts every provider in a pool, so one pool per identity keeps a release token from ever acting as the catalog or production account.
+
+```bash
+MAP='google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref,attribute.workflow_ref=assertion.workflow_ref'
+
+make_identity () {   # $1=service account name  $2=pool  $3=provider  $4=workflow file
+  gcloud iam service-accounts create "$1" --display-name="$1 (GitHub Actions)"
+  gcloud iam workload-identity-pools create "$2" --location=global --display-name="GitHub Actions: $2"
+  gcloud iam workload-identity-pools providers create-oidc "$3" \
+    --location=global --workload-identity-pool="$2" \
+    --issuer-uri=https://token.actions.githubusercontent.com \
+    --attribute-mapping="$MAP" \
+    --attribute-condition="assertion.repository_id == '$REPO_ID' && assertion.ref == 'refs/heads/main' && assertion.workflow_ref == 'shredstack/story-bloom/.github/workflows/$4@refs/heads/main'"
+  gcloud iam service-accounts add-iam-policy-binding "$1@storybloom-release.iam.gserviceaccount.com" \
+    --role=roles/iam.workloadIdentityUser \
+    --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$2/attribute.repository_id/$REPO_ID"
+}
+
+make_identity storybloom-catalog-sync      github-catalog         storybloom-catalog         sync_store_catalog.yml
+make_identity storybloom-store-release     github-release         storybloom-release         release_native.yml
+make_identity storybloom-play-production   github-play-production storybloom-play-production promote_play_production.yml
+```
+
+If you later rename a workflow file, the repo or the org, update that provider's `workflow_ref` with `gcloud iam workload-identity-pools providers update-oidc …`. The repo id doesn't change on rename.
+
+### 5.3 Android upload keystore (new, StoryBloom-only)
+
+```bash
+keytool -genkeypair -v -keystore ~/.storybloom/keys/storybloom-upload.jks \
+  -alias storybloom-upload -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Pick strong passwords. Write `android/keystore.properties` (it's git-ignored; check with `git check-ignore android/keystore.properties` before saving):
+
+```properties
+storeFile=/Users/sarahdorich/.storybloom/keys/storybloom-upload.jks
+storePassword=…
+keyAlias=storybloom-upload
+keyPassword=…
+```
+
+**Back up the `.jks` and both passwords in your password manager.** With Play App Signing a lost upload key can be reset, but only through a support request that takes days.
+
+### 5.4 Secrets
+
+The values are read from files so they never pass through shell history.
+
+```bash
+SA_CATALOG=storybloom-catalog-sync@storybloom-release.iam.gserviceaccount.com
+SA_RELEASE=storybloom-store-release@storybloom-release.iam.gserviceaccount.com
+
+# release identity
+gcloud secrets create android-upload-keystore --data-file="$HOME/.storybloom/keys/storybloom-upload.jks"
+grep '^storePassword=' android/keystore.properties | cut -d= -f2- | tr -d '\n' | gcloud secrets create android-keystore-password --data-file=-
+grep '^keyPassword='   android/keystore.properties | cut -d= -f2- | tr -d '\n' | gcloud secrets create android-key-password --data-file=-
+source <(grep '^ASC_RELEASE_PRIVATE_KEY_PATH=' .env.local)
+gcloud secrets create asc-release-private-key --data-file="${ASC_RELEASE_PRIVATE_KEY_PATH/#\~/$HOME}"
+for s in android-upload-keystore android-keystore-password android-key-password asc-release-private-key; do
+  gcloud secrets add-iam-policy-binding "$s" --member="serviceAccount:$SA_RELEASE" --role=roles/secretmanager.secretAccessor
+done
+
+# catalog identity
+source <(grep '^ASC_PRIVATE_KEY_PATH=' .env.local)
+gcloud secrets create asc-catalog-private-key --data-file="${ASC_PRIVATE_KEY_PATH/#\~/$HOME}"
+grep '^REVENUECAT_CONFIG_API_KEY=' .env.local | cut -d= -f2- | tr -d '\n' | gcloud secrets create revenuecat-config-api-key --data-file=-
+for s in asc-catalog-private-key revenuecat-config-api-key; do
+  gcloud secrets add-iam-policy-binding "$s" --member="serviceAccount:$SA_CATALOG" --role=roles/secretmanager.secretAccessor
+done
+# The play-production identity gets NO secrets.
+```
+
+**Rotate** with `gcloud secrets versions add <name> --data-file=<file>`. **Cut off CI** with `gcloud iam service-accounts disable <sa-email>`.
+
+### 5.5 Play permissions for the three identities
+
+Play Console → **Users and permissions → Invite new users** → each email → **App permissions → StoryBloom**, ticking *only*:
+
+| Service account | Permissions |
+|-----------------|-------------|
+| `storybloom-catalog-sync@` | View app information; Manage store presence |
+| `storybloom-store-release@` | View app information; Release apps to testing tracks; Manage testing tracks and edit tester lists; Manage store presence |
+| `storybloom-play-production@` | View app information; Release to production, exclude devices, and use Play App Signing |
+
+Check that the first two **don't** have production release rights.
+
+**JSON keys.** CI signs in to all three accounts without a key. You need two key files for local runs:
+
+- **`storybloom-catalog-sync@`: one JSON key** (IAM → Service Accounts → Keys → Add key → JSON), saved to `~/.storybloom/keys/` with `GOOGLE_PLAY_SA_PATH` in `.env.local` pointing at it. Kivi does the same. It lets you run `npm run store:sync:apply` from your laptop before the CI path works. Delete the key once CI applies cleanly, if you prefer.
+- **A fourth, read-only account `storybloom-play-read@`**, with *View app information* only. Its JSON is the GitHub secret `GOOGLE_PLAY_READ_SA_JSON` in step 6.
+
+**Never** create keys for `storybloom-store-release@` or `storybloom-play-production@`. Their workflows are the only way to release, and a key file would be a second way.
+
+---
+
+## 6. GitHub configuration
+
+**Unblocks:** PR plans, the drift check, the workflows.
+
+```bash
+cd ~/story-bloom
+
+# Environment for read-only keys (PRs need it, so no branch rule):
+gh api -X PUT repos/shredstack/story-bloom/environments/store-read
+
+gh secret set ASC_READ_KEY_ID       --env store-read --body "<read key id>"
+gh secret set ASC_READ_ISSUER_ID    --env store-read --body "<issuer id>"
+gh secret set ASC_READ_PRIVATE_KEY  --env store-read < ~/.storybloom/keys/AuthKey_<READKEYID>.p8
+gh secret set GOOGLE_PLAY_READ_SA_JSON --env store-read < ~/.storybloom/keys/storybloom-play-read.json
+gh secret set REVENUECAT_READ_API_KEY  --env store-read --body "<v2 read-only key>"
+gh secret set REVENUECAT_PROJECT_ID    --env store-read --body "<proj…>"
+
+# Ids for the keyless jobs (repository variables; not secret):
+gh variable set GCP_PROJECT_ID --body storybloom-release
+gh variable set GCP_CATALOG_WORKLOAD_IDENTITY_PROVIDER         --body "projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github-catalog/providers/storybloom-catalog"
+gh variable set GCP_CATALOG_SERVICE_ACCOUNT                    --body "storybloom-catalog-sync@storybloom-release.iam.gserviceaccount.com"
+gh variable set GCP_WORKLOAD_IDENTITY_PROVIDER                 --body "projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github-release/providers/storybloom-release"
+gh variable set GCP_RELEASE_SERVICE_ACCOUNT                    --body "storybloom-store-release@storybloom-release.iam.gserviceaccount.com"
+gh variable set GCP_PLAY_PRODUCTION_WORKLOAD_IDENTITY_PROVIDER --body "projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github-play-production/providers/storybloom-play-production"
+gh variable set GCP_PLAY_PRODUCTION_SERVICE_ACCOUNT            --body "storybloom-play-production@storybloom-release.iam.gserviceaccount.com"
+for v in ASC_KEY_ID ASC_ISSUER_ID ASC_RELEASE_KEY_ID ASC_RELEASE_ISSUER_ID REVENUECAT_PROJECT_ID; do
+  gh variable set "$v" --body "$(grep "^$v=" .env.local | cut -d= -f2- | tr -d '"')"
+done
+```
+
+On a public repo, workflows triggered from **forks** never receive secrets. That's why `store-read` has no branch rule and is still safe. Only branches pushed to this repo get the read keys.
+
+**Before the drift check can open its "Store catalog drift" issue**, check that Settings → Actions → General → Workflow permissions allows issues to be created (the workflow requests `issues: write`).
+
+---
+
+## 7. First Android upload (manual, once)
+
+**Unblocks:** creating Play subscriptions (Google refuses until a bundle containing the billing library exists) and API uploads.
+
+The Play Developer API can't upload a brand-new app's first bundle, and the bundle has to include the RevenueCat plugin. Do this after the spec's Phase 4 PR (which adds `@revenuecat/purchases-capacitor`) is merged:
+
+```bash
+npm ci && npx cap sync android
+cd android && ./gradlew :app:signingReport | grep -A3 "Variant: release"   # must show Config: release
+./gradlew :app:bundleRelease && cd ..
+```
+
+Then in Play Console → Testing → **Internal testing** → Create release:
+1. Upload `android/app/build/outputs/bundle/release/app-release.aab`.
+2. Add yourself as a tester and roll it out.
+3. Add **license testers** (Settings → License testing) so sandbox purchases are free.
+
+From now on, `release_native.yml` uploads to the closed (`alpha`) track. If step 1 flagged the 12-testers rule, set up that closed test now.
+
+---
+
+## 8. Production environment variables (Vercel)
+
+**Unblocks:** the webhook, the native SDK, and billing enforcement.
+
+Run Kivi's `store:secrets` port **locally**:
+1. Create a Vercel token (Account → Tokens, scoped to the team, with an expiry). Save it to `~/.storybloom/keys/vercel-token.txt`.
+2. Set `VERCEL_TOKEN_PATH`, `VERCEL_PROJECT_ID` (and `VERCEL_TEAM_ID`), and `REVENUECAT_SECRET_KEY_PATH=~/.storybloom/keys/revenuecat-sk.txt` in `.env.local`. **Never put the token itself in `.env.local`.**
+3. Run:
+   ```bash
+   npm run store:secrets              # read-only plan
+   npm run store:secrets -- --apply   # writes the vars, redeploys, probes the webhook, then sets RevenueCat's Authorization header
+   ```
+
+It sets:
+
+| Variable | Value |
+|----------|-------|
+| `NEXT_PUBLIC_RC_IOS_API_KEY` | `appl_…` (public) |
+| `NEXT_PUBLIC_RC_ANDROID_API_KEY` | `goog_…` (public) |
+| `REVENUECAT_WEBHOOK_SECRET` | Generated (sensitive, production only) |
+| `REVENUECAT_SECRET_KEY` | `sk_…` (sensitive, production only) |
+
+Set this one **by hand** (Vercel → Settings → Environment Variables → Production), then redeploy:
+
+| Variable | Value | When |
+|----------|-------|------|
+| `BILLING_ENFORCEMENT` | `off`, then `shadow`, then `on` | `shadow` once spec Phase 3 is deployed; **`on` only in step 11** |
+
+Delete the Vercel token when you're done.
+
+---
+
+## 9. Demo account and review assets
+
+**Unblocks:** App Review and Play "App access".
+
+- [ ] Create a fresh StoryBloom account, e.g. `appreview+storybloom@<your domain>`, with one child profile.
+  - **Don't comp it.** The reviewer must see the free stories, then the paywall, then the sandbox purchase.
+  - Keep the password in your password manager and type it into App Store Connect (App Review Information) and Play (App access) by hand. **Never commit it.** The repo is public.
+- [ ] Before each submission, reset its free stories with `npx tsx scripts/reset-demo-account.ts` (spec Phase 4).
+- [ ] Subscription review screenshot: one paywall screenshot at an App Store size (e.g. 1290 × 2796), saved in `store-assets/review/`. Set `reviewScreenshot` on both products in the catalog; the sync uploads it.
+- [ ] App screenshots are manual for both stores (iPhone 6.9", iPad 13", Play phone and tablet). Kivi's `docs/APP_STORE_SCREENSHOTS_GUIDE.md` covers capture and framing.
+
+---
+
+## 10. First runs, in order
+
+1. [ ] **Catalog dry run, locally**: `npm run store:sync`. Expect `change` steps to create the group, products, prices, base plans, entitlement, offering and packages; `manual` for anything missing in steps 2–3; no `blocker`s.
+2. [ ] **Catalog apply via PR**: open the PR that adds the catalog. Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies it. Then run `npm run store:sync` again; it should be clean.
+3. [ ] **Release rehearsal**: Actions → *Release Native Apps* → Run workflow → `dry_run` ticked. Both platforms build and check against the stores; nothing uploads.
+4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing.
+5. [ ] **Sandbox test matrix** (spec [Testing](../proposals/app-store-launch-and-subscriptions.md#testing)) on an iPad and an Android tablet:
+   - Buy, upgrade, cancel, expire, restore
+   - Sign out and sign in as another account
+   - Bought on iOS → Premium on web
+   - Check the `subscriptions` row in Supabase and the webhook deliveries (RevenueCat → Integrations → the webhook) show 200s.
+6. [ ] **Rehearse Play production promotion**: Actions → *Promote Android to production* → `dry_run`, with confirm text `promote-play-production`.
+
+---
+
+## 11. Submission and launch day
+
+1. [ ] App Store Connect → **App Review**. The draft submission (staged by CI's `store:review-items`) must list the **app version and both subscriptions together**; Apple rejects first subscriptions submitted without a version (2.1(b)). Review notes are synced from `store-assets/app-review/notes.txt`. Check they include:
+   - The demo account (password entered by hand)
+   - Where the paywall is
+   - That it shows price, period, Restore, and Terms/Privacy
+   - That story generation takes 30–90 seconds
+   - The native features list (Guideline 4.2)
+2. [ ] Press **Submit for Review**.
+3. [ ] Play: products go live once the base plans are active and the app is published. Promote with the workflow, starting at a low rollout percentage.
+4. [ ] After Apple approves:
+   - Release the version.
+   - Merge the PR that flips both products to `for_sale`.
+   - **Set `BILLING_ENFORCEMENT=on`** and redeploy.
+   - From this moment the web app paywalls too, and sends people to the app to subscribe.
+5. [ ] Comp your family's accounts (spec D5):
+   ```sql
+   insert into billing_comps (user_id, reason) values ('<uuid>', 'family');
+   ```
+   Run it in the Supabase SQL editor on production. A migration would put user ids in a public repo.
+6. [ ] Watch for the first week:
+   - RevenueCat webhook deliveries
+   - The "Store catalog drift" issue
+   - `usage_events` cost per story versus the spec's estimate
+   - The Anthropic and OpenAI spend dashboards
+
+---
+
+## When something goes wrong
+
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| Products don't load in the app, even in sandbox | Paid Apps agreement or banking not active; products still `MISSING_METADATA` (an unpriced territory) | Step 1; run `npm run store:sync` and apply its territory fill |
+| Play says it can't create subscriptions | No bundle with the billing library uploaded | Step 7 |
+| Catalog CI fails with "no credentials … requires apple" | A key is missing in `store-read` or Secret Manager | Steps 4–6. This is a deliberate failure, not a skip. |
+| Merge job stops: "change not shown in PR plan" | The console changed between PR and merge, or the PR plan couldn't read a console | Re-run the PR plan. Break-glass: run the workflow with `without_pr_plan` after reading the live plan. |
+| Webhook shows 403s in RevenueCat | `REVENUECAT_WEBHOOK_SECRET` and RevenueCat's header disagree | Re-run `npm run store:secrets -- --apply` |
+| Purchase succeeds but the app still shows the paywall | Webhook lag or failure; `REVENUECAT_SECRET_KEY` unset | Check webhook deliveries; the app's confirm poll offers Restore after about 30 s |
+| iOS CI: "maximum number of certificates" | CI dev certs piled up | `store:release:ios-prune-dev-certs` runs every release; revoke old "Created via API" certs by hand once |
+| Android CI signs with the debug key | `keystore.properties` not written | The job asserts `Config: release`; check the Secret Manager bindings in 5.4 |
+| Everyone suddenly locked out | Enforcement bug | Set `BILLING_ENFORCEMENT=shadow` in Vercel and redeploy. Nothing is lost; every block is logged. |
