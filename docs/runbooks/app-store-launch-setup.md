@@ -73,6 +73,7 @@ Steps 1–3 take calendar days (agreements, Google's permission lag, Apple proce
    - Content rights: "does not contain third-party content".
 4. App Privacy:
    - Privacy policy URL `https://story-bloom.shredstack.net/privacy`. The page ships in spec Phase 2; it must be live before you submit.
+   - Before submitting, fill in every `[BRACKETED]` placeholder in `lib/legal.ts` (legal entity, contact email, mailing address, effective date, governing law) and get the privacy policy and terms reviewed. The pages show a "Draft" banner until the placeholders are filled.
    - Answer the data types as listed in the spec's [Store compliance](../proposals/app-store-launch-and-subscriptions.md#store-compliance-blockers) table.
 5. Xcode, one time, committed in a PR:
    - Open `ios/App/App.xcworkspace` → target App → Signing & Capabilities → **Automatically manage signing**, Team = the shared team.

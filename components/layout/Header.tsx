@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
-import { createClient } from '@/lib/supabase/client'
+import { usePathname } from 'next/navigation'
+import { signOutEverywhere } from '@/lib/auth/signOut'
 import { Button } from '@/components/ui'
 import type { Child } from '@/lib/types'
 import type { User } from '@supabase/supabase-js'
@@ -18,15 +18,11 @@ interface HeaderProps {
 
 export function Header({ user, children, selectedChild, onSelectChild }: HeaderProps) {
   const pathname = usePathname()
-  const router = useRouter()
-  const supabase = createClient()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   const handleSignOut = async () => {
     setMobileMenuOpen(false)
-    await supabase.auth.signOut()
-    router.push('/')
-    router.refresh()
+    await signOutEverywhere('/')
   }
 
   const navLinks = [

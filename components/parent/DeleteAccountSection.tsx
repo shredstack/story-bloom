@@ -1,0 +1,133 @@
+'use client'
+
+import { useState } from 'react'
+import { Button, Card, Input } from '@/components/ui'
+import { GrownUpMathGate } from '@/components/games/GrownUpMathGate'
+import { isPinVerified } from '@/components/parent/ParentPinGate'
+import { StoreSubscriptionNotice } from '@/components/parent/StoreSubscriptionNotice'
+import { ACCOUNT_DELETION_ITEMS } from '@/lib/account/copy'
+import { DELETE_CONFIRMATION } from '@/lib/account/deleteAccount'
+import { redirectToSignIn } from '@/lib/api/redirectToSignIn'
+import { signOutEverywhere } from '@/lib/auth/signOut'
+import { LEGAL_PATHS } from '@/lib/legal'
+
+type Phase = 'idle' | 'gate' | 'confirm' | 'deleting'
+
+/**
+ * Delete account, for the parent area (spec Phase 2; Apple 5.1.1(v)).
+ *
+ * The parent area sits behind ParentPinGate. When no PIN is set that gate is
+ * open, so this section asks the GrownUpMathGate first, the same fallback the
+ * games use. Then typed confirmation, then DELETE /api/account. On success it
+ * signs out with signOutEverywhere() and lands on the public confirmation page.
+ */
+export function DeleteAccountSection() {
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [typed, setTyped] = useState('')
+  const [error, setError] = useState('')
+
+  const confirmed = typed.trim() === DELETE_CONFIRMATION
+
+  const start = () => {
+    setError('')
+    setTyped('')
+    // A verified PIN this session means the parent area's own gate was passed.
+    setPhase(isPinVerified() ? 'confirm' : 'gate')
+  }
+
+  const cancel = () => {
+    setPhase('idle')
+    setTyped('')
+    setError('')
+  }
+
+  const deleteAccount = async () => {
+    if (!confirmed) return
+    setPhase('deleting')
+    setError('')
+    try {
+      const res = await fetch('/api/account', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: DELETE_CONFIRMATION }),
+      })
+      if (res.status === 401) {
+        redirectToSignIn()
+        return
+      }
+      const body = (await res.json().catch(() => ({}))) as { deleted?: boolean; message?: string }
+      if (res.ok && body.deleted) {
+        await signOutEverywhere(`${LEGAL_PATHS.deleteAccount}?deleted=1`)
+        return
+      }
+      setError(body.message || 'Something went wrong. Please try again.')
+      setPhase('confirm')
+    } catch {
+      setError('We couldn’t reach StoryBloom. Check your connection and try again.')
+      setPhase('confirm')
+    }
+  }
+
+  return (
+    <Card className="border-2 border-red-100 p-6">
+      <h2 className="mb-2 text-lg font-bold text-gray-800">Delete account</h2>
+      <p className="mb-3 text-sm text-gray-600">
+        This permanently deletes your StoryBloom account and everything in it, right away:
+      </p>
+      <ul className="mb-3 list-disc space-y-1 pl-5 text-sm text-gray-600">
+        {ACCOUNT_DELETION_ITEMS.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+      <p className="mb-3 text-sm font-semibold text-red-700">This can&apos;t be undone.</p>
+      <StoreSubscriptionNotice />
+
+      {phase === 'idle' && (
+        <Button variant="outline" onClick={start} className="border-red-500 text-red-600 hover:bg-red-50 focus:ring-red-500">
+          Delete account…
+        </Button>
+      )}
+
+      {phase === 'gate' && (
+        <GrownUpMathGate
+          message="Answer this to continue to account deletion."
+          onSuccess={() => setPhase('confirm')}
+          onCancel={cancel}
+        />
+      )}
+
+      {(phase === 'confirm' || phase === 'deleting') && (
+        <div className="mt-2 space-y-3 rounded-xl bg-red-50 p-4">
+          <Input
+            label={`Type ${DELETE_CONFIRMATION} to confirm`}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            autoComplete="off"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            disabled={phase === 'deleting'}
+          />
+          {error && (
+            <p role="alert" className="text-sm text-red-600">
+              {error}
+            </p>
+          )}
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <Button variant="outline" onClick={cancel} disabled={phase === 'deleting'} className="sm:flex-1">
+              Cancel
+            </Button>
+            <Button
+              onClick={deleteAccount}
+              disabled={!confirmed}
+              loading={phase === 'deleting'}
+              className="bg-red-600 hover:bg-red-700 focus:ring-red-500 sm:flex-1"
+            >
+              Delete my account permanently
+            </Button>
+          </div>
+        </div>
+      )}
+    </Card>
+  )
+}

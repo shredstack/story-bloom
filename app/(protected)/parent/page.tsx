@@ -6,6 +6,7 @@ import { useChild } from '../ProtectedLayoutClient'
 import { Card, Button } from '@/components/ui'
 import { ParentPinModal } from '@/components/parent/ParentPinModal'
 import { AnswerCheckModeCard } from '@/components/parent/AnswerCheckModeCard'
+import { LegalLinks } from '@/components/legal/LegalLinks'
 
 interface ParentCardProps {
   title: string
@@ -149,6 +150,13 @@ export default function ParentPage() {
           href="/parent/scavenger-finds"
           color="bg-emerald-500"
         />
+        <ParentCard
+          title="Account & Privacy"
+          description="Privacy policy, terms of use, and deleting your account"
+          icon="🔐"
+          href="/parent/account"
+          color="bg-slate-500"
+        />
       </div>
 
       {/* How reading is checked: microphone vs. a grown-up marking answers. */}
@@ -233,6 +241,8 @@ export default function ParentPage() {
           </div>
         </div>
       </Card>
+
+      <LegalLinks className="mt-8 text-gray-500" />
 
       {/* PIN Setup/Change Modal */}
       {showPinModal && (
