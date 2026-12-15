@@ -139,74 +139,77 @@ export default function PrivacyPolicyPage() {
         We share information only with the service providers that run {PRODUCT_NAME} for us, and only what each one
         needs for its job:
       </p>
-      <table>
-        <thead>
-          <tr>
-            <th>Provider</th>
-            <th>What it receives</th>
-            <th>Why</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>Supabase</td>
-            <td>Everything stored in your account: profile details, stories, progress, photos and recordings</td>
-            <td>Database, sign-in, file storage, and sign-up confirmation emails</td>
-          </tr>
-          <tr>
-            <td>Vercel</td>
-            <td>Every request the app makes to our servers, and the server logs described above</td>
-            <td>Hosting the website and the app&apos;s servers</td>
-          </tr>
-          <tr>
-            <td>Anthropic (Claude)</td>
-            <td>
-              <strong>Stories:</strong> your child&apos;s first name, age, reading level, interests, the notes you added,
-              the story request, and, if you pick one, your uploaded illustration with its title and description.
-              <br />
-              <strong>Scavenger Hunt:</strong> your child&apos;s photo and the clue they were given.
-              <br />
-              <strong>Pet chat:</strong> the pet&apos;s name, type and personality, and your child&apos;s first name.
-            </td>
-            <td>Writing stories, checking scavenger-hunt photos, and the pet&apos;s replies</td>
-          </tr>
-          <tr>
-            <td>OpenAI</td>
-            <td>
-              <strong>Story pictures:</strong> a description of the scene, your child&apos;s first name, and the
-              appearance details you chose.
-              <br />
-              <strong>Pet portraits:</strong> the pet&apos;s name, type and colors, and your child&apos;s description of
-              it.
-              <br />
-              <strong>Read-aloud:</strong> short recordings of your child reading (see Audio above).
-              <br />
-              <strong>Say-it-aloud:</strong> single words to be spoken.
-            </td>
-            <td>Drawing illustrations and pet portraits, turning speech into text, and text to speech</td>
-          </tr>
-          <tr>
-            <td>Replicate</td>
-            <td>Worksheet and book-page photos you upload</td>
-            <td>Reading the text in the photo</td>
-          </tr>
-          <tr>
-            <td>Resend</td>
-            <td>Your email address and a reset link</td>
-            <td>Sending Parent PIN reset emails, when you ask for one</td>
-          </tr>
-          <tr>
-            <td>Google Fonts and jsDelivr</td>
-            <td>Your device&apos;s IP address and browser details, as part of serving a font file</td>
-            <td>Loading the app&apos;s fonts, including the reading fonts</td>
-          </tr>
-          <tr>
-            <td>Free Dictionary API</td>
-            <td>A word you add to the Word List (only the word, sent from our server)</td>
-            <td>Checking the word&apos;s spelling</td>
-          </tr>
-        </tbody>
-      </table>
+      {/* Scrolls sideways on narrow phones instead of squeezing three columns. */}
+      <div className="-mx-4 overflow-x-auto px-4">
+        <table className="min-w-[36rem]">
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>What it receives</th>
+              <th>Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Supabase</td>
+              <td>Everything stored in your account: profile details, stories, progress, photos and recordings</td>
+              <td>Database, sign-in, file storage, and sign-up confirmation emails</td>
+            </tr>
+            <tr>
+              <td>Vercel</td>
+              <td>Every request the app makes to our servers, and the server logs described above</td>
+              <td>Hosting the website and the app&apos;s servers</td>
+            </tr>
+            <tr>
+              <td>Anthropic (Claude)</td>
+              <td>
+                <strong>Stories:</strong> your child&apos;s first name, age, reading level, interests, the notes you added,
+                the story request, and, if you pick one, your uploaded illustration with its title and description.
+                <br />
+                <strong>Scavenger Hunt:</strong> your child&apos;s photo and the clue they were given.
+                <br />
+                <strong>Pet chat:</strong> the pet&apos;s name, type and personality, and your child&apos;s first name.
+              </td>
+              <td>Writing stories, checking scavenger-hunt photos, and the pet&apos;s replies</td>
+            </tr>
+            <tr>
+              <td>OpenAI</td>
+              <td>
+                <strong>Story pictures:</strong> a description of the scene, your child&apos;s first name, and the
+                appearance details you chose.
+                <br />
+                <strong>Pet portraits:</strong> the pet&apos;s name, type and colors, and your child&apos;s description of
+                it.
+                <br />
+                <strong>Read-aloud:</strong> short recordings of your child reading (see Audio above).
+                <br />
+                <strong>Say-it-aloud:</strong> single words to be spoken.
+              </td>
+              <td>Drawing illustrations and pet portraits, turning speech into text, and text to speech</td>
+            </tr>
+            <tr>
+              <td>Replicate</td>
+              <td>Worksheet and book-page photos you upload</td>
+              <td>Reading the text in the photo</td>
+            </tr>
+            <tr>
+              <td>Resend</td>
+              <td>Your email address and a reset link</td>
+              <td>Sending Parent PIN reset emails, when you ask for one</td>
+            </tr>
+            <tr>
+              <td>Google Fonts and jsDelivr</td>
+              <td>Your device&apos;s IP address and browser details, as part of serving a font file</td>
+              <td>Loading the app&apos;s fonts, including the reading fonts</td>
+            </tr>
+            <tr>
+              <td>Free Dictionary API</td>
+              <td>A word you add to the Word List (only the word, sent from our server)</td>
+              <td>Checking the word&apos;s spelling</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <p>
         The AI providers process this information to provide each feature to us. Under their own API data policies
         they may keep it for a limited period, for example to monitor for abuse.

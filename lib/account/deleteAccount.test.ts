@@ -29,14 +29,26 @@ function deps(overrides: Partial<DeleteAccountDeps> = {}, calls: string[] = []):
 }
 
 describe('parseDeleteAccountBody', () => {
-  it("accepts exactly { confirm: 'DELETE' }", () => {
-    expect(parseDeleteAccountBody({ confirm: 'DELETE' })).toEqual({ ok: true })
-    expect(parseDeleteAccountBody({ confirm: 'DELETE', extra: 1 })).toEqual({ ok: true })
+  it("accepts { confirm: 'DELETE', password } and returns the password", () => {
+    expect(parseDeleteAccountBody({ confirm: 'DELETE', password: 'hunter2' })).toEqual({ ok: true, password: 'hunter2' })
+    expect(parseDeleteAccountBody({ confirm: 'DELETE', password: ' spaced ', extra: 1 })).toEqual({
+      ok: true,
+      password: ' spaced ',
+    })
   })
 
-  it('rejects anything else', () => {
+  it('rejects a missing or wrong confirmation', () => {
     for (const body of [null, undefined, 'DELETE', [], {}, { confirm: 'delete' }, { confirm: ' DELETE' }, { confirm: true }]) {
-      expect(parseDeleteAccountBody(body)).toEqual({ ok: false, error: 'confirmation_required' })
+      expect(parseDeleteAccountBody(body)).toMatchObject({ ok: false, error: 'confirmation_required' })
+    }
+  })
+
+  it('requires a non-empty password string', () => {
+    for (const password of [undefined, null, '', 123, ['hunter2']]) {
+      expect(parseDeleteAccountBody({ confirm: 'DELETE', password })).toMatchObject({
+        ok: false,
+        error: 'password_required',
+      })
     }
   })
 })

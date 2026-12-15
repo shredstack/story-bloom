@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useAuth } from '../../ProtectedLayoutClient'
 import { Card } from '@/components/ui'
 import { DeleteAccountSection } from '@/components/parent/DeleteAccountSection'
-import { LEGAL_PATHS } from '@/lib/legal'
+import { LEGAL_PATHS, PRODUCT_NAME } from '@/lib/legal'
 
 /**
  * Parents → Account & privacy. Behind ParentPinGate (parent/layout.tsx), so
@@ -31,7 +31,7 @@ export default function ParentAccountPage() {
       <Card className="mb-6 p-6">
         <h2 className="mb-2 text-lg font-bold text-gray-800">Privacy and terms</h2>
         <p className="mb-3 text-sm text-gray-600">
-          What StoryBloom collects, which services help run it, and the terms of use.
+          What {PRODUCT_NAME} collects, which services help run it, and the terms of use.
         </p>
         <div className="flex flex-wrap gap-4 text-sm font-semibold">
           <Link href={LEGAL_PATHS.privacy} className="text-primary-600 underline underline-offset-2">

@@ -4,13 +4,36 @@
  * Supabase.
  */
 
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { deleteRevenueCatCustomer } from '@/lib/revenuecat/server'
 import type { AuthUserDeleteResult, DeleteAccountDeps } from './deleteAccount'
+import type { PasswordSignIn } from './reauth'
 import { deleteAccountStorage, type AccountLookups, type AccountStorage } from './storage'
 
-/** Lookups for one URL at a time are cheap; run a few at once. */
+/**
+ * One `illustrations @>` lookup per URL. Each is an index lookup on
+ * stories_illustrations_path_ops_idx (GIN, jsonb_path_ops), so they're cheap;
+ * run a few at once.
+ */
 const LOOKUP_CONCURRENCY = 8
+
+/**
+ * Checks email + password on a throwaway anon client: no persisted session and
+ * no cookies, so the request's own session is untouched. The session a correct
+ * password creates is revoked straight away (best effort).
+ */
+export const supabasePasswordSignIn: PasswordSignIn = async (email, password) => {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  if (!url || !anonKey) throw new Error('Supabase is not configured (NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY)')
+  const client = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  })
+  const { data, error } = await client.auth.signInWithPassword({ email, password })
+  if (error) return { userId: null, error: { status: error.status, code: error.code, message: error.message } }
+  await client.auth.signOut({ scope: 'local' }).catch(() => {})
+  return { userId: data.user?.id ?? null, error: null }
+}
 
 export function supabaseAccountStorage(service: SupabaseClient): AccountStorage {
   return {

@@ -53,7 +53,7 @@ export default async function DeleteAccountInfoPage({
         <div className="my-6 rounded-xl border border-primary-200 bg-primary-50 p-4">
           <p className="!mt-0">
             You&apos;re signed in. Account deletion is in the parent area, so you may be asked for your Parent PIN
-            first.
+            first. To confirm, you&apos;ll enter your {PRODUCT_NAME} password.
           </p>
           <Link
             href={LEGAL_PATHS.parentAccount}
@@ -76,7 +76,7 @@ export default async function DeleteAccountInfoPage({
               Choose <strong>Account &amp; privacy</strong>, then <strong>Delete account</strong>.
             </li>
             <li>
-              Type <strong>DELETE</strong> to confirm. Your account is deleted right away.
+              Enter your password and type <strong>DELETE</strong> to confirm. Your account is deleted right away.
             </li>
           </ol>
           <p>

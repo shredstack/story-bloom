@@ -51,16 +51,27 @@ export type DeleteAccountOutcome =
       detail: string
     }
 
-export type DeleteBodyResult = { ok: true } | { ok: false; error: string }
+export type DeleteBodyResult =
+  | { ok: true; password: string }
+  | { ok: false; error: 'confirmation_required' | 'password_required'; message: string }
 
-/** The body must be exactly `{ confirm: 'DELETE' }` (extra keys are ignored). */
+/**
+ * The body must be `{ confirm: 'DELETE', password: '<account password>' }`
+ * (extra keys are ignored). The password is checked by the route
+ * (lib/account/reauth.ts); here it only has to be a non-empty string.
+ */
 export function parseDeleteAccountBody(body: unknown): DeleteBodyResult {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return { ok: false, error: 'confirmation_required' }
+    return { ok: false, error: 'confirmation_required', message: `Type ${DELETE_CONFIRMATION} to confirm.` }
   }
-  const confirm = (body as Record<string, unknown>).confirm
-  if (confirm !== DELETE_CONFIRMATION) return { ok: false, error: 'confirmation_required' }
-  return { ok: true }
+  const { confirm, password } = body as Record<string, unknown>
+  if (confirm !== DELETE_CONFIRMATION) {
+    return { ok: false, error: 'confirmation_required', message: `Type ${DELETE_CONFIRMATION} to confirm.` }
+  }
+  if (typeof password !== 'string' || password.length === 0) {
+    return { ok: false, error: 'password_required', message: 'Enter your password to confirm.' }
+  }
+  return { ok: true, password }
 }
 
 function errorMessage(error: unknown): string {
@@ -77,6 +88,11 @@ export async function deleteAccount(userId: string, deps: DeleteAccountDeps): Pr
   log('account_delete_started', { userId })
 
   // 1. RevenueCat. Before anything else, so a failure leaves the account whole.
+  //    The tradeoff: if Storage then fails for good, the RevenueCat customer is
+  //    gone while the account survives, and a subscriber's entitlement is
+  //    missing until they tap Restore Purchases (the store re-creates the
+  //    customer). Recoverable, unlike the reverse order, which could leave a
+  //    RevenueCat record for a deleted account with nothing left to retry it.
   let rc: RevenueCatDeleteResult
   try {
     rc = await deps.deleteRevenueCatCustomer(userId)

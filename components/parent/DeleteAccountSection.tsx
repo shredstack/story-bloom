@@ -2,8 +2,6 @@
 
 import { useState } from 'react'
 import { Button, Card, Input } from '@/components/ui'
-import { GrownUpMathGate } from '@/components/games/GrownUpMathGate'
-import { isPinVerified } from '@/components/parent/ParentPinGate'
 import { StoreSubscriptionNotice } from '@/components/parent/StoreSubscriptionNotice'
 import { ACCOUNT_DELETION_ITEMS } from '@/lib/account/copy'
 import { DELETE_CONFIRMATION } from '@/lib/account/deleteAccount'
@@ -11,33 +9,36 @@ import { redirectToSignIn } from '@/lib/api/redirectToSignIn'
 import { signOutEverywhere } from '@/lib/auth/signOut'
 import { LEGAL_PATHS } from '@/lib/legal'
 
-type Phase = 'idle' | 'gate' | 'confirm' | 'deleting'
+type Phase = 'idle' | 'confirm' | 'deleting'
 
 /**
  * Delete account, for the parent area (spec Phase 2; Apple 5.1.1(v)).
  *
- * The parent area sits behind ParentPinGate. When no PIN is set that gate is
- * open, so this section asks the GrownUpMathGate first, the same fallback the
- * games use. Then typed confirmation, then DELETE /api/account. On success it
- * signs out with signOutEverywhere() and lands on the public confirmation page.
+ * The parent area sits behind ParentPinGate, but that gate is open when no PIN
+ * is set, and the games' GrownUpMathGate fallback is a speed bump a child can
+ * clear. So deletion always asks for the account password (checked by the API,
+ * lib/account/reauth.ts) plus typed DELETE. On success it signs out with
+ * signOutEverywhere() and lands on the public confirmation page.
  */
 export function DeleteAccountSection() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [typed, setTyped] = useState('')
+  const [password, setPassword] = useState('')
   const [error, setError] = useState('')
 
-  const confirmed = typed.trim() === DELETE_CONFIRMATION
+  const confirmed = typed.trim() === DELETE_CONFIRMATION && password.length > 0
 
   const start = () => {
     setError('')
     setTyped('')
-    // A verified PIN this session means the parent area's own gate was passed.
-    setPhase(isPinVerified() ? 'confirm' : 'gate')
+    setPassword('')
+    setPhase('confirm')
   }
 
   const cancel = () => {
     setPhase('idle')
     setTyped('')
+    setPassword('')
     setError('')
   }
 
@@ -49,17 +50,18 @@ export function DeleteAccountSection() {
       const res = await fetch('/api/account', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: DELETE_CONFIRMATION }),
+        body: JSON.stringify({ confirm: DELETE_CONFIRMATION, password }),
       })
       if (res.status === 401) {
         redirectToSignIn()
         return
       }
-      const body = (await res.json().catch(() => ({}))) as { deleted?: boolean; message?: string }
+      const body = (await res.json().catch(() => ({}))) as { deleted?: boolean; error?: string; message?: string }
       if (res.ok && body.deleted) {
         await signOutEverywhere(`${LEGAL_PATHS.deleteAccount}?deleted=1`)
         return
       }
+      if (body.error === 'wrong_password') setPassword('')
       setError(body.message || 'Something went wrong. Please try again.')
       setPhase('confirm')
     } catch {
@@ -88,16 +90,16 @@ export function DeleteAccountSection() {
         </Button>
       )}
 
-      {phase === 'gate' && (
-        <GrownUpMathGate
-          message="Answer this to continue to account deletion."
-          onSuccess={() => setPhase('confirm')}
-          onCancel={cancel}
-        />
-      )}
-
       {(phase === 'confirm' || phase === 'deleting') && (
         <div className="mt-2 space-y-3 rounded-xl bg-red-50 p-4">
+          <Input
+            label="Your StoryBloom password"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+            disabled={phase === 'deleting'}
+          />
           <Input
             label={`Type ${DELETE_CONFIRMATION} to confirm`}
             value={typed}
