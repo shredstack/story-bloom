@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import OpenAI from 'openai'
+import { requireAccess } from '@/lib/billing/access'
 import { createClient } from '@/lib/supabase/server'
 
 /**
@@ -34,6 +35,10 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Paywalled: read-aloud games only. speech/say stays open (the Library reader uses it).
+    const blocked = await requireAccess(user.id, 'speech_transcribe')
+    if (blocked) return blocked
 
     const formData = await request.formData()
     const audio = formData.get('audio') as File | null

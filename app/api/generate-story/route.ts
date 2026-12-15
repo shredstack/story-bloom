@@ -148,9 +148,15 @@ export async function POST(request: NextRequest) {
   // Reserve a slot in the usage ledger before spending anything.
   const mode = getEnforcementMode()
   const service = tryCreateServiceClient()
-  const reservation = service
-    ? await reserveUsage({ userId: user.id, feature: 'story', requestId, childId, mode }, service)
-    : null
+  // Only the service role can save a story (the stories insert policy was
+  // dropped in Phase 3), so without it stop before spending anything.
+  if (!service) {
+    return NextResponse.json(
+      { error: 'Story generation is not configured. Please try again later.', code: 'not_configured' },
+      { status: 500 }
+    )
+  }
+  const reservation = await reserveUsage({ userId: user.id, feature: 'story', requestId, childId, mode }, service)
   const decision = decideReservation(reservation, mode)
 
   if (decision.kind === 'replay') {
@@ -185,7 +191,7 @@ export async function POST(request: NextRequest) {
       status,
       storyId,
       { ...telemetry, duration_ms: Date.now() - startedAt, enforcement: mode, ...extra },
-      service ?? undefined
+      service
     )
   }
 
@@ -213,9 +219,9 @@ export async function POST(request: NextRequest) {
 
     // Saved by the server, so the ledger and the library can't disagree. The
     // service client is used because the user's access token can expire during
-    // a long generation; ownership of childId was checked above under RLS.
-    const db = service ?? supabase
-    const { data: story, error: insertError } = await db
+    // a long generation, and because clients can no longer insert stories;
+    // ownership of childId was checked above under RLS.
+    const { data: story, error: insertError } = await service
       .from('stories')
       .insert({
         child_id: childId,

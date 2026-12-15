@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireAccess } from '@/lib/billing/access'
 import { createClient } from '@/lib/supabase/server'
 
 interface StartSessionBody {
@@ -28,6 +29,10 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Paywalled: starting a session. Saving attempts and completing stay open.
+    const blocked = await requireAccess(user.id, 'sentence_shenanigans')
+    if (blocked) return blocked
 
     // Verify user owns this child
     const { data: child } = await supabase

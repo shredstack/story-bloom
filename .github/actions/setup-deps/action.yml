@@ -1,0 +1,51 @@
+name: Set up Node and install dependencies
+description: >
+  Node 24 plus `npm ci`, with node_modules itself cached so a run whose
+  lockfile has not changed skips the install.
+
+# Ported from KiviWellness. `actions/setup-node`'s `cache: npm` only caches
+# npm's download cache, so `npm ci` still rebuilds node_modules on every job.
+# node_modules is a pure function of the lockfile, the Node version and the
+# platform, so it is keyed on exactly those. A miss falls back to `npm ci`; the
+# cache can only skip that step, never change what it produces.
+#
+# No `restore-keys`: a node_modules from a different lockfile is not a head
+# start, it is a wrong answer.
+
+inputs:
+  cache:
+    description: >
+      "false" for a job that holds write or signing keys (sync_store_catalog.yml's
+      apply job): a plain `npm ci` from the registry, restoring no cache. Caches
+      on `main` are writable by any job that runs there, so a key-holding job
+      must not trust them.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: "24"
+        cache: ${{ inputs.cache == 'true' && 'npm' || '' }}
+
+    - id: node
+      if: inputs.cache == 'true'
+      shell: bash
+      run: echo "version=$(node --version)" >> "$GITHUB_OUTPUT"
+
+    - id: modules
+      if: inputs.cache == 'true'
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: node_modules
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.version }}-${{ hashFiles('package-lock.json') }}
+
+    - if: inputs.cache == 'true' && steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci --prefer-offline --no-audit --no-fund
+
+    - if: inputs.cache != 'true'
+      shell: bash
+      run: npm ci --no-audit --no-fund

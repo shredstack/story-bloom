@@ -1,0 +1,238 @@
+name: Sync Store Catalog
+
+# Applies the store catalog (lib/billing/store-catalog.ts) to App Store
+# Connect, Google Play and RevenueCat when a change to it merges to `main`.
+# Ported from KiviWellness. The PR's `store-catalog` job (ci.yml) posted the
+# read-only plan; this job RE-PLANS against the live consoles and stops if the
+# live plan has a change that comment never showed (a console edited after the
+# PR was planned, or a PR whose comment was only the "not configured" note). It
+# never deletes, archives or deactivates anything. Then it stages the catalog's
+# unreviewed subscriptions into the draft App Review submission
+# (`npm run store:review-items`); a person still presses Submit. Runbook:
+# docs/runbooks/app-store-launch-setup.md (steps 5, 6 and 10).
+#
+# The write keys are NOT in GitHub: on GitHub Free any branch's workflow can
+# read a repo or environment secret. They live in Google Secret Manager, and
+# the Play account is keyless. The job signs in with GitHub's OIDC token
+# through Workload Identity Federation, and Google's attribute condition on the
+# `storybloom-catalog` provider admits only this repository, `refs/heads/main`
+# and this workflow file (runbook step 5.2). Every console must be read
+# (`--require all`). It also refuses any ref but main.
+#
+# NOT CONFIGURED YET: until runbook steps 5 and 6 set the six repository
+# variables below, a merge that touches the catalog SKIPS this job with a
+# notice in the run summary; nothing is read or applied. All six unset is the
+# only skip. Some set and some missing is a half-done setup: that FAILS and
+# opens the "Store catalog sync failed" issue, as does any later failure.
+# Once the variables exist, the first real apply is runbook step 10.2.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lib/billing/ids.ts"
+      - "lib/billing/store-*.ts"
+      - "lib/brand.ts"
+      - "scripts/store-sync/**"
+      - "scripts/store-release/asc-review-items.ts"
+      - "scripts/store-release/asc.ts"
+      - "scripts/store-release/cli.ts"
+      - "scripts/store-release/review-items.ts"
+      - "store-assets/review/**"
+
+  # Break-glass: apply the catalog without a PR's plan (a console was fixed by
+  # hand, or the merge job needs a re-run after a store outage). Writes to the
+  # live consoles; use it deliberately.
+  workflow_dispatch:
+    inputs:
+      without_pr_plan:
+        description: "Apply without comparing to a PR's plan (you have read the plan in this run's log)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+# One apply at a time; a second merge waits for the first rather than racing it.
+concurrency:
+  group: store-catalog-write
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+      id-token: write # the OIDC token Google exchanges for the catalog identity
+    env:
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+
+    steps:
+      - name: Check the catalog identity is configured
+        id: config
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_CATALOG_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_CATALOG_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_CATALOG_SERVICE_ACCOUNT: ${{ vars.GCP_CATALOG_SERVICE_ACCOUNT }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          REVENUECAT_PROJECT_ID: ${{ vars.REVENUECAT_PROJECT_ID }}
+        run: |
+          names="GCP_PROJECT_ID GCP_CATALOG_WORKLOAD_IDENTITY_PROVIDER GCP_CATALOG_SERVICE_ACCOUNT ASC_KEY_ID ASC_ISSUER_ID REVENUECAT_PROJECT_ID"
+          missing=""
+          for v in $names; do
+            [ -n "${!v:-}" ] || missing="${missing:+$missing }$v"
+          done
+          if [ "$missing" = "$names" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Store catalog sync skipped::None of the catalog's repository variables are set yet (runbook steps 5 and 6), so nothing was read or applied. The stores don't have this commit's catalog; that is expected before the stores are set up."
+            {
+              echo "### Store catalog sync: skipped (not configured)"
+              echo "None of \`$names\` are set as repository variables, so nothing was read or applied."
+              echo "Expected until docs/runbooks/app-store-launch-setup.md steps 5 and 6 are done; step 10.2 is the first real apply."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -n "$missing" ]; then
+            echo "::error title=Store catalog not synced::Repository variables not set: $missing. Nothing was read or applied, so the stores don't have this commit's catalog. Setup: docs/runbooks/app-store-launch-setup.md steps 5 and 6."
+            {
+              echo "### Store catalog sync FAILED: half configured"
+              echo "Repository variables not set: \`$missing\`. Nothing was read or applied."
+              echo "Finish docs/runbooks/app-store-launch-setup.md steps 5 and 6, then re-run this job."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.config.outputs.configured == 'true'
+        with:
+          persist-credentials: false
+
+      # No shared cache in a job that holds write keys: see setup-deps' `cache` input.
+      - uses: ./.github/actions/setup-deps
+        if: steps.config.outputs.configured == 'true'
+        with:
+          cache: "false"
+
+      # The plan comment of the PR this commit merged. Its hidden fingerprints are
+      # what the apply compares the live plan against.
+      - name: Fetch the PR's plan
+        id: pr-plan
+        if: steps.config.outputs.configured == 'true' && !inputs.without_pr_plan
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            // The PR this exact commit merged into main, not any PR that contains it.
+            const mergedAsThis = (p) => p.merged_at && p.base.ref === 'main' && p.merge_commit_sha === context.sha;
+            // GitHub links a merge commit to its PR asynchronously, and the link can
+            // lag the push by minutes. So retry, then fall back to the most recently
+            // updated closed PRs into main.
+            const findPr = async () => {
+              const { data: linked } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner, repo, commit_sha: context.sha,
+              });
+              const hit = linked.find(mergedAsThis);
+              if (hit) return hit;
+              const { data: recent } = await github.rest.pulls.list({
+                owner, repo, state: 'closed', base: 'main', sort: 'updated', direction: 'desc', per_page: 30,
+              });
+              return recent.find(mergedAsThis);
+            };
+            let pr;
+            for (let attempt = 1; attempt <= 6 && !pr; attempt++) {
+              pr = await findPr();
+              if (!pr && attempt < 6) {
+                core.info(`No PR linked to ${context.sha.slice(0, 7)} yet (attempt ${attempt}); retrying in 30s.`);
+                await new Promise((r) => setTimeout(r, 30_000));
+              }
+            }
+            if (!pr) return core.setFailed('No PR merged as this commit, so no plan to compare against. Re-run with "without_pr_plan" after reading the plan.');
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number });
+            const plan = comments.find((c) => c.user?.login === 'github-actions[bot]' && c.body?.includes('<!-- store-catalog-plan -->'));
+            if (!plan) return core.setFailed(`PR #${pr.number} has no store catalog plan comment.`);
+            // The plan must have been made from the commit that merged, not an earlier push.
+            const prefix = '<!-- store-catalog-expect:';
+            const start = plan.body.lastIndexOf(prefix); // written last, after console text
+            if (start === -1) return core.setFailed(`PR #${pr.number}'s plan comment has no expectation (a "not configured" note is not a plan). Re-plan on a new PR, or re-run this with "without_pr_plan" after reading the plan.`);
+            const encoded = plan.body.slice(start + prefix.length, plan.body.indexOf(' -->', start));
+            const { headSha } = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+            if (headSha !== pr.head.sha) return core.setFailed(`PR #${pr.number}'s plan was made from ${String(headSha).slice(0, 7)}, not its last commit ${pr.head.sha.slice(0, 7)}. Re-run the PR's store-catalog job, or re-run this with "without_pr_plan" after reading the plan.`);
+            fs.writeFileSync('pr-plan.md', plan.body);
+            core.setOutput('pr', String(pr.number));
+
+      # Signed in only after the dependency install. The credential file is
+      # keyless: it holds no secret, only how to exchange this job's OIDC token.
+      - id: gcp
+        if: steps.config.outputs.configured == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_CATALOG_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_CATALOG_SERVICE_ACCOUNT }}
+
+      # The only step that holds the write keys, and it deletes them on exit.
+      # Play is the catalog service account itself, impersonated: no key.
+      - name: Apply
+        if: steps.config.outputs.configured == 'true'
+        env:
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          REVENUECAT_PROJECT_ID: ${{ vars.REVENUECAT_PROJECT_ID }}
+          GOOGLE_PLAY_SA_PATH: ${{ steps.gcp.outputs.credentials_file_path }}
+          WITHOUT_PR_PLAN: ${{ inputs.without_pr_plan }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keys="$RUNNER_TEMP/catalog-keys"
+          mkdir -p "$keys"
+          trap 'rm -rf "$keys"' EXIT
+          npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret asc-catalog-private-key --out "$keys/asc.p8"
+          npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret revenuecat-config-api-key --out "$keys/revenuecat"
+          REVENUECAT_CONFIG_API_KEY="$(tr -d '\n' < "$keys/revenuecat")"
+          echo "::add-mask::$REVENUECAT_CONFIG_API_KEY"
+          export REVENUECAT_CONFIG_API_KEY
+          export ASC_PRIVATE_KEY_PATH="$keys/asc.p8"
+          if [ "$WITHOUT_PR_PLAN" = "true" ]; then
+            npm run -s store:sync:apply -- --yes --require all
+          else
+            npm run -s store:sync:apply -- --yes --require all --expect pr-plan.md
+          fi
+          # Add every unreviewed catalog subscription (and group) to the draft App
+          # Review submission, with the app version while none is approved yet.
+          # Never submits, never cancels a rejected submission; Apple's refusal
+          # of an item fails the job with Apple's reason.
+          npm run -s store:review-items -- --apply
+
+      - name: Remove the keys (backstop)
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/catalog-keys"
+
+      # One open issue at a time: a later failure comments on it.
+      - name: Open or update the failure issue
+        if: failure()
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const title = 'Store catalog sync failed';
+            const body = [
+              `Applying the store catalog at \`${context.sha.slice(0, 7)}\` stopped, or never started.`,
+              'The run summary says why: the identity half configured, no PR plan to compare',
+              'against, a blocker, or what was applied and the plan that remains. Nothing was',
+              'deleted or deactivated. Re-running is safe: the sync re-plans from the live',
+              'consoles. If the live plan had a change the PR never showed, re-plan on a new PR',
+              'rather than forcing it.',
+              '',
+              `[Workflow run](${context.payload.repository.html_url}/actions/runs/${context.runId})`,
+            ].join('\n');
+            const { data: open } = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 });
+            const existing = open.find((i) => i.title === title && !i.pull_request);
+            if (existing) await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body });
+            else await github.rest.issues.create({ owner, repo, title, body });

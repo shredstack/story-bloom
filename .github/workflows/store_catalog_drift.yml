@@ -1,0 +1,99 @@
+name: Store Catalog Drift
+
+# Daily (and on demand): read App Store Connect, Google Play and RevenueCat with
+# the READ-ONLY keys and compare them with the catalog on `main`. Drift (a hand
+# edit in a console, or a merge whose apply didn't finish) opens the "Store
+# catalog drift" issue, and so does a console it couldn't read (`--require all`:
+# a missing key fails). Nothing is ever auto-reverted: a person decides whether
+# the catalog or the console is right. Ported from KiviWellness. Runbook:
+# docs/runbooks/app-store-launch-setup.md.
+#
+# NOT CONFIGURED YET: until runbook step 6 creates the `store-read` secrets,
+# each daily run SKIPS with a notice in the run summary and opens no issue.
+# All six unset is the only skip; once any is set, every console must be read.
+
+on:
+  schedule:
+    - cron: "0 14 * * *" # daily 14:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: store-read
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Check the store-read keys
+        id: keys
+        env:
+          ASC_READ_KEY_ID: ${{ secrets.ASC_READ_KEY_ID }}
+          ASC_READ_ISSUER_ID: ${{ secrets.ASC_READ_ISSUER_ID }}
+          ASC_READ_PRIVATE_KEY: ${{ secrets.ASC_READ_PRIVATE_KEY }}
+          GOOGLE_PLAY_READ_SA_JSON: ${{ secrets.GOOGLE_PLAY_READ_SA_JSON }}
+          REVENUECAT_READ_API_KEY: ${{ secrets.REVENUECAT_READ_API_KEY }}
+          REVENUECAT_PROJECT_ID: ${{ secrets.REVENUECAT_PROJECT_ID }}
+        run: |
+          set=0
+          for v in ASC_READ_KEY_ID ASC_READ_ISSUER_ID ASC_READ_PRIVATE_KEY GOOGLE_PLAY_READ_SA_JSON REVENUECAT_READ_API_KEY REVENUECAT_PROJECT_ID; do
+            [ -n "${!v:-}" ] && set=$((set + 1))
+          done
+          if [ "$set" -eq 0 ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Store catalog drift check skipped::The store-read environment has none of its secrets yet (runbook step 6), so no console was read."
+            {
+              echo "### Store catalog drift check: skipped (not configured)"
+              echo "The \`store-read\` environment has none of its secrets yet (docs/runbooks/app-store-launch-setup.md step 6). No console was read and no issue was opened."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.keys.outputs.configured == 'true'
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-deps
+        if: steps.keys.outputs.configured == 'true'
+
+      # A console without a read key fails the run, never passes it unread.
+      - name: Check for drift (read-only)
+        if: steps.keys.outputs.configured == 'true'
+        env:
+          ASC_READ_KEY_ID: ${{ secrets.ASC_READ_KEY_ID }}
+          ASC_READ_ISSUER_ID: ${{ secrets.ASC_READ_ISSUER_ID }}
+          ASC_READ_PRIVATE_KEY: ${{ secrets.ASC_READ_PRIVATE_KEY }}
+          GOOGLE_PLAY_READ_SA_JSON: ${{ secrets.GOOGLE_PLAY_READ_SA_JSON }}
+          REVENUECAT_READ_API_KEY: ${{ secrets.REVENUECAT_READ_API_KEY }}
+          REVENUECAT_PROJECT_ID: ${{ secrets.REVENUECAT_PROJECT_ID }}
+        run: |
+          set +e
+          npm run -s store:sync -- --keys read --require all --markdown drift.md
+          status=$?
+          cat drift.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      # One open issue at a time: a later run's drift comments on it.
+      - name: Open or update the drift issue
+        if: failure()
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const title = 'Store catalog drift';
+            const run = `[Workflow run](${context.payload.repository.html_url}/actions/runs/${context.runId})`;
+            const plan = fs.existsSync('drift.md') ? fs.readFileSync('drift.md', 'utf8') : 'The sync failed before it could plan; see the run.';
+            const body = [plan, '', run].join('\n');
+            const { data: open } = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 });
+            const existing = open.find((i) => i.title === title && !i.pull_request);
+            if (existing) await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body });
+            else await github.rest.issues.create({ owner, repo, title, body });

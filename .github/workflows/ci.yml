@@ -1,0 +1,195 @@
+name: CI
+
+# The checks that run on every pull request and every push to main: lint, the
+# TypeScript check and the unit tests. Vercel still builds each deploy; this is
+# what catches a broken type or test before merge.
+#
+# The store-catalog jobs plan a catalog change (lib/billing/store-catalog.ts
+# and the files the sync loads) against App Store Connect, Google Play and
+# RevenueCat with READ-ONLY keys, and post the plan as a sticky "Store catalog
+# plan" comment on the PR. sync_store_catalog.yml applies exactly that plan on
+# merge. Runbook: docs/runbooks/app-store-launch-setup.md (steps 6 and 10).
+#
+# Until runbook step 6 creates the `store-read` secrets, the plan job runs the
+# catalog unit tests, then SKIPS the plan with a notice (and says so in the PR
+# comment). Nothing is compared with the stores in that state, so the comment
+# carries no expectation and a later merge job will not accept it as a plan.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-deps
+      - run: npm run lint
+
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-deps
+      - run: npx tsc --noEmit
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-deps
+      - run: npm test
+
+  store-catalog-changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      catalog: ${{ steps.filter.outputs.catalog }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The same list as sync_store_catalog.yml's `paths`: every file the sync
+      # and the review staging load, and the review screenshots the sync reads
+      # (scripts/store-sync/__tests__/ci-triggers.test.ts checks both lists).
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+        id: filter
+        with:
+          filters: |
+            catalog:
+              - 'lib/billing/ids.ts'
+              - 'lib/billing/store-*.ts'
+              - 'lib/brand.ts'
+              - 'scripts/store-sync/**'
+              - 'scripts/store-release/asc-review-items.ts'
+              - 'scripts/store-release/asc.ts'
+              - 'scripts/store-release/cli.ts'
+              - 'scripts/store-release/review-items.ts'
+              - 'store-assets/review/**'
+
+  # Only a PR from this repository that changes the catalog enters the
+  # store-read environment. A fork's PR never receives secrets, and its token
+  # can't comment, so it has no plan; its merge job then refuses to apply
+  # (no plan to compare against) until the change is re-planned here.
+  store-catalog:
+    needs: store-catalog-changes
+    if: >-
+      needs.store-catalog-changes.outputs.catalog == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: store-read
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      # No token on disk: the PR's own code runs below, and must not be able to
+      # post or edit the bot's plan comment the merge job trusts.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-deps
+
+      - name: Catalog and plan unit tests
+        run: npx vitest run lib/billing scripts/store-sync scripts/store-release
+
+      # All six store-read secrets unset = runbook step 6 not done yet: skip the
+      # plan with a notice rather than fail every catalog PR before the stores
+      # exist. Any of them set = configured, and from then on every console must
+      # be read (`--require all`): a missing key is a blocker, never a skip.
+      - name: Check the store-read keys
+        id: keys
+        env:
+          ASC_READ_KEY_ID: ${{ secrets.ASC_READ_KEY_ID }}
+          ASC_READ_ISSUER_ID: ${{ secrets.ASC_READ_ISSUER_ID }}
+          ASC_READ_PRIVATE_KEY: ${{ secrets.ASC_READ_PRIVATE_KEY }}
+          GOOGLE_PLAY_READ_SA_JSON: ${{ secrets.GOOGLE_PLAY_READ_SA_JSON }}
+          REVENUECAT_READ_API_KEY: ${{ secrets.REVENUECAT_READ_API_KEY }}
+          REVENUECAT_PROJECT_ID: ${{ secrets.REVENUECAT_PROJECT_ID }}
+        run: |
+          set=0
+          for v in ASC_READ_KEY_ID ASC_READ_ISSUER_ID ASC_READ_PRIVATE_KEY GOOGLE_PLAY_READ_SA_JSON REVENUECAT_READ_API_KEY REVENUECAT_PROJECT_ID; do
+            [ -n "${!v:-}" ] && set=$((set + 1))
+          done
+          if [ "$set" -eq 0 ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Store catalog plan skipped::The store-read environment has none of its secrets yet (runbook step 6), so the catalog was not compared with the stores. The catalog unit tests above still ran."
+            {
+              echo "### Store catalog plan: skipped"
+              echo "The \`store-read\` environment has none of its secrets yet (docs/runbooks/app-store-launch-setup.md step 6). Nothing was compared with the stores."
+            } >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "<!-- store-catalog-plan -->"
+              echo "## Store catalog plan"
+              echo ""
+              echo "**Skipped: not configured.** The \`store-read\` environment has none of its secrets yet (docs/runbooks/app-store-launch-setup.md step 6), so this change was not compared with App Store Connect, Google Play or RevenueCat. The catalog unit tests ran."
+              echo ""
+              echo "This comment is not a plan: once the keys exist, the merge job won't apply a change planned only by this note. Re-run this job after step 6 to get a real plan."
+            } > store-plan.md
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Exit 1 only on a blocker (a missing key, an unacknowledged live price
+      # change, a price Apple can't charge); the changes are what the PR is for.
+      - name: Plan (read-only)
+        id: plan
+        if: steps.keys.outputs.configured == 'true'
+        env:
+          ASC_READ_KEY_ID: ${{ secrets.ASC_READ_KEY_ID }}
+          ASC_READ_ISSUER_ID: ${{ secrets.ASC_READ_ISSUER_ID }}
+          ASC_READ_PRIVATE_KEY: ${{ secrets.ASC_READ_PRIVATE_KEY }}
+          GOOGLE_PLAY_READ_SA_JSON: ${{ secrets.GOOGLE_PLAY_READ_SA_JSON }}
+          REVENUECAT_READ_API_KEY: ${{ secrets.REVENUECAT_READ_API_KEY }}
+          REVENUECAT_PROJECT_ID: ${{ secrets.REVENUECAT_PROJECT_ID }}
+          STORE_PLAN_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set +e
+          npm run -s store:sync -- --keys read --require all --fail-on blockers --markdown store-plan.md
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Post the plan as a sticky comment
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('store-plan.md')) return core.setFailed('store:sync wrote no plan');
+            const body = fs.readFileSync('store-plan.md', 'utf8');
+            const marker = '<!-- store-catalog-plan -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const mine = comments.find((c) => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });
+
+      - name: Fail on blockers
+        if: steps.keys.outputs.configured == 'true' && steps.plan.outputs.exit != '0'
+        run: |
+          echo "::error::The store catalog plan has blockers (or the sync failed); see the PR comment and the step above."
+          exit 1

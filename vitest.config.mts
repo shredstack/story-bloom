@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url'
 /**
  * Scoped deliberately to the pure modules: lib/reading/*, lib/games/*,
  * lib/utils/*, lib/billing/*, lib/stories/*, lib/account/*, lib/auth/*,
- * lib/revenuecat/* and the pure helpers in lib/services/* (tests there must
- * not touch the network: inject fakes, as lib/account/fakeStorage.ts does).
+ * lib/revenuecat/*, the pure helpers in lib/services/*, and the store and
+ * billing scripts' __tests__ (scripts/**): tests must not touch the network
+ * (inject fakes, as lib/account/fakeStorage.ts and the store-sync tests do).
  *
  * Those modules are pure — no React, no DOM, they take plain rect objects or
  * plain strings rather than elements — which is exactly what makes this a
@@ -26,6 +27,7 @@ export default defineConfig({
       'lib/account/*.test.ts',
       'lib/auth/*.test.ts',
       'lib/revenuecat/*.test.ts',
+      'scripts/**/__tests__/*.test.ts',
     ],
   },
   resolve: {

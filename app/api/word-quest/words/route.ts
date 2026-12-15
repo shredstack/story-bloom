@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireAccess } from '@/lib/billing/access'
 import { createClient } from '@/lib/supabase/server'
 import type { PracticeWord } from '@/lib/types'
 
@@ -39,6 +40,10 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Paywalled: this starts a Word Quest session. Progress and session saves stay open.
+    const blocked = await requireAccess(user.id, 'word_quest')
+    if (blocked) return blocked
 
     const { data: child } = await supabase
       .from('children')

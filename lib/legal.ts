@@ -8,6 +8,8 @@
  * Don't put a personal email address here.
  */
 
+import { BRAND } from './brand'
+
 /** The seller / legal entity (spec decision D9). */
 export const LEGAL_ENTITY = '[LEGAL ENTITY NAME]'
 /** Contact for privacy requests and support. Not a personal address. */
@@ -18,9 +20,10 @@ export const EFFECTIVE_DATE = '[EFFECTIVE DATE]'
 /** The terms' governing-law jurisdiction, e.g. 'the State of Utah, United States'. */
 export const GOVERNING_LAW = '[GOVERNING LAW JURISDICTION]'
 
-export const PRODUCT_NAME = 'StoryBloom'
-export const PREMIUM_NAME = 'StoryBloom Premium'
-export const SITE_URL = 'https://story-bloom.shredstack.net'
+/** Names come from lib/brand.ts, so a rename is one file. */
+export const PRODUCT_NAME = BRAND.productName
+export const PREMIUM_NAME = BRAND.premiumName
+export const SITE_URL = BRAND.siteUrl
 
 export const LEGAL_PATHS = {
   privacy: '/privacy',

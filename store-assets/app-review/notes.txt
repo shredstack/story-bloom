@@ -1,0 +1,22 @@
+1. PURPOSE AND AUDIENCE
+StoryBloom helps children learn to read. A parent creates a profile for each child (name, age, interests, reading level); the app writes and illustrates personalized picture stories at that level, and offers reading games and read-aloud help. The account holder is the parent. The app has no ads, no third-party analytics and no chat between users.
+
+2. BUSINESS MODEL (Guideline 3)
+Every account gets 3 free stories. StoryBloom Premium, an optional auto-renewing subscription (monthly or annual) bought only through Apple In-App Purchase, unlocks new stories (up to 60 a month), every reading game, pet portraits, scavenger photo checks, read-aloud practice and worksheet scanning. Saved stories stay readable after the free stories are used or a subscription ends.
+- Who buys: the parent who owns the account.
+- Where: only in the iOS app through Apple In-App Purchase. The website sells nothing and the app links to no outside purchase.
+- The paywall sits behind a parental gate (the parent PIN when set, otherwise a grown-up math question). It shows the price, the period, the auto-renew terms, Restore Purchases, and links to the Terms of Use and Privacy Policy.
+
+3. HOW TO REVIEW
+Sign in with the demo account in the Sign-In Information section. It has one child profile and its free stories unused.
+- Create a story: choose the child, pick a theme, and wait 30 to 90 seconds while the story is written and illustrated.
+- After the free stories are used, creating another opens the paywall (behind the parental gate). Sandbox purchases work with any sandbox account.
+- Games: Games in the top menu. Parent area: behind the parental gate.
+- Delete the account: parent area → Account → Delete account. It asks for the account password and permanently deletes the account and all its data.
+
+4. EXTERNAL SERVICES
+Supabase (sign-in, database, storage); RevenueCat (In-App Purchase); Anthropic Claude (story text, game feedback); OpenAI (story illustrations, pet pictures, speech); Replicate (worksheet text recognition); Vercel (hosting).
+The app loads its screens from our server (story-bloom.shredstack.net). The native shell adds In-App Purchase, the microphone for read-aloud practice and the camera for scavenger hunts and worksheets.
+
+5. REGIONS AND CONTENT
+Offered in the United States only. Each story is written for the child's age and reading level from the parent's profile settings. No medical, financial or gambling services and no licensed third-party content.

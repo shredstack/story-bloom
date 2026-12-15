@@ -3,7 +3,8 @@
  * the enforcement mode, what should the route do? No I/O, unit-tested in
  * reservation.test.ts.
  */
-import type { EnforcementMode } from './plans'
+import { reasonForReservationBlock, subscriptionRequiredBody } from './access'
+import type { EnforcementMode, UsageFeature } from './plans'
 
 export type UsageStatus = 'reserved' | 'succeeded' | 'failed'
 export type BlockReason = 'trial_limit' | 'monthly_cap' | 'daily_cap'
@@ -63,13 +64,19 @@ export function decideReservation(
   return { kind: 'proceed', usageId: result.id, wouldBlock: null }
 }
 
-/** HTTP shape for the decisions that end the request early. */
+/**
+ * HTTP shape for the decisions that end the request early. A block is the same
+ * 402 `subscription_required` contract requireAccess sends, with the reason in
+ * its vocabulary (trial_limit → free_stories_used for stories,
+ * free_limit_reached for the game caps).
+ */
 export function reservationErrorResponse(
-  decision: Exclude<ReservationDecision, { kind: 'proceed' } | { kind: 'replay' }>
+  decision: Exclude<ReservationDecision, { kind: 'proceed' } | { kind: 'replay' }>,
+  feature: UsageFeature = 'story'
 ): { status: number; body: Record<string, unknown> } {
   switch (decision.kind) {
     case 'blocked':
-      return { status: 402, body: { error: 'subscription_required', reason: decision.reason } }
+      return { status: 402, body: subscriptionRequiredBody(reasonForReservationBlock(decision.reason, feature)) }
     case 'in_progress':
       return {
         status: 409,
