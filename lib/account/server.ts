@@ -19,8 +19,14 @@ const LOOKUP_CONCURRENCY = 8
 
 /**
  * Checks email + password on a throwaway anon client: no persisted session and
- * no cookies, so the request's own session is untouched. The session a correct
- * password creates is revoked straight away (best effort).
+ * no cookies, so the request's own session is untouched.
+ *
+ * A correct password creates a real session, and it is NOT revoked on the
+ * server: signOut({ scope: 'local' }) only drops it from this client, and the
+ * scopes that do revoke ('global', 'others') would also end the parent's real
+ * sessions. Nothing ever sees its tokens. When deletion succeeds, deleting the
+ * auth user invalidates it; when deletion fails and the account stays, its
+ * refresh token is left to expire.
  */
 export const supabasePasswordSignIn: PasswordSignIn = async (email, password) => {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -59,6 +65,10 @@ async function childIds(service: SupabaseClient, userId: string): Promise<string
   return (data ?? []).map((row: { id: string }) => row.id)
 }
 
+/**
+ * One instance per deletion of one account: the child-id memo below ignores
+ * the userId argument after the first call. Don't hoist or share it.
+ */
 export function supabaseAccountLookups(service: SupabaseClient): AccountLookups {
   let cachedChildIds: Promise<string[]> | null = null
   const ownChildIds = (userId: string) => (cachedChildIds ??= childIds(service, userId))

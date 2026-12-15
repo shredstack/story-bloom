@@ -31,6 +31,8 @@ export interface DeleteAccountDeps {
   deleteAuthUser(userId: string): Promise<AuthUserDeleteResult>
   /** Structured log line. Never pass personal data: ids and counts only. */
   log?(event: string, fields: Record<string, unknown>): void
+  /** Clock for the per-step `ms` in the logs. Defaults to Date.now. */
+  now?(): number
 }
 
 export type DeleteAccountStep = 'revenuecat' | 'storage' | 'auth'
@@ -80,8 +82,20 @@ function errorMessage(error: unknown): string {
 
 export async function deleteAccount(userId: string, deps: DeleteAccountDeps): Promise<DeleteAccountOutcome> {
   const log = deps.log ?? (() => {})
+  const now = deps.now ?? Date.now
+  // Each step's log line carries how long it took (`ms`), and the last line the
+  // total, so a large account creeping toward the route's maxDuration shows up
+  // in the logs before it turns into a timeout.
+  const startedAt = now()
+  let stepStartedAt = startedAt
+  const stepMs = () => {
+    const at = now()
+    const ms = at - stepStartedAt
+    stepStartedAt = at
+    return ms
+  }
   const fail = (step: DeleteAccountStep, detail: string): DeleteAccountOutcome => {
-    log('account_delete_failed', { userId, step, detail })
+    log('account_delete_failed', { userId, step, detail, ms: stepMs(), totalMs: now() - startedAt })
     return { ok: false, step, retryable: true, detail }
   }
 
@@ -100,7 +114,7 @@ export async function deleteAccount(userId: string, deps: DeleteAccountDeps): Pr
     return fail('revenuecat', errorMessage(error))
   }
   if (!rc.ok) return fail('revenuecat', rc.httpStatus ? `http ${rc.httpStatus}` : rc.message)
-  log('account_delete_revenuecat', { userId, status: rc.status })
+  log('account_delete_revenuecat', { userId, status: rc.status, ms: stepMs() })
 
   // 2. Storage. Must finish before the auth user goes: afterwards nothing
   //    would link these objects to anyone, and a retry couldn't find them.
@@ -111,10 +125,10 @@ export async function deleteAccount(userId: string, deps: DeleteAccountDeps): Pr
     return fail('storage', errorMessage(error))
   }
   if (!storage.ok) {
-    log('account_delete_storage_partial', { userId, bucket: storage.bucket, removed: storage.removed })
+    log('account_delete_storage_partial', { userId, bucket: storage.bucket, removed: storage.removed }) // fail() below carries the timing
     return fail('storage', `${storage.bucket ?? 'lookup'}: ${storage.message}`)
   }
-  log('account_delete_storage', { userId, removed: storage.removed })
+  log('account_delete_storage', { userId, removed: storage.removed, ms: stepMs() })
 
   // 3. The auth user. Every public table cascades from it (see the spec's
   //    Phase 2 implementation notes for the FK audit).
@@ -126,7 +140,7 @@ export async function deleteAccount(userId: string, deps: DeleteAccountDeps): Pr
   }
   if (!auth.ok) return fail('auth', auth.message)
 
-  log('account_delete_finished', { userId, authUser: auth.status })
+  log('account_delete_finished', { userId, authUser: auth.status, ms: stepMs(), totalMs: now() - startedAt })
   return { ok: true, revenueCat: rc.status, storageRemoved: storage.removed, authUser: auth.status }
 }
 

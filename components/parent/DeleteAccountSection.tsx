@@ -7,9 +7,27 @@ import { ACCOUNT_DELETION_ITEMS } from '@/lib/account/copy'
 import { DELETE_CONFIRMATION } from '@/lib/account/deleteAccount'
 import { redirectToSignIn } from '@/lib/api/redirectToSignIn'
 import { signOutEverywhere } from '@/lib/auth/signOut'
-import { LEGAL_PATHS } from '@/lib/legal'
+import { LEGAL_PATHS, PRODUCT_NAME } from '@/lib/legal'
 
 type Phase = 'idle' | 'confirm' | 'deleting'
+
+type DeleteResponseBody = { deleted?: boolean; error?: string; message?: string }
+
+const DELETED_PATH = `${LEGAL_PATHS.deleteAccount}?deleted=1`
+
+/**
+ * The account is already deleted: sign out, and whatever goes wrong doing
+ * that, still end up on the confirmation page. (runSignOut already swallows
+ * hook and Supabase failures; this covers anything else that throws.)
+ */
+async function leaveDeletedAccount(): Promise<void> {
+  try {
+    await signOutEverywhere(DELETED_PATH)
+  } catch (error) {
+    console.warn('sign-out after account deletion failed; leaving anyway', error)
+    window.location.assign(DELETED_PATH)
+  }
+}
 
 /**
  * Delete account, for the parent area (spec Phase 2; Apple 5.1.1(v)).
@@ -46,35 +64,42 @@ export function DeleteAccountSection() {
     if (!confirmed) return
     setPhase('deleting')
     setError('')
+
+    let res: Response
+    let body: DeleteResponseBody
     try {
-      const res = await fetch('/api/account', {
+      res = await fetch('/api/account', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ confirm: DELETE_CONFIRMATION, password }),
       })
-      if (res.status === 401) {
-        redirectToSignIn()
-        return
-      }
-      const body = (await res.json().catch(() => ({}))) as { deleted?: boolean; error?: string; message?: string }
-      if (res.ok && body.deleted) {
-        await signOutEverywhere(`${LEGAL_PATHS.deleteAccount}?deleted=1`)
-        return
-      }
-      if (body.error === 'wrong_password') setPassword('')
-      setError(body.message || 'Something went wrong. Please try again.')
-      setPhase('confirm')
+      body = (await res.json().catch(() => ({}))) as DeleteResponseBody
     } catch {
-      setError('We couldn’t reach StoryBloom. Check your connection and try again.')
+      setError(`We couldn’t reach ${PRODUCT_NAME}. Check your connection and try again.`)
       setPhase('confirm')
+      return
     }
+
+    if (res.status === 401) {
+      redirectToSignIn()
+      return
+    }
+    if (res.ok && body.deleted) {
+      // Outside the try above: the account is gone now, so nothing that
+      // happens while signing out may show a "try again" error.
+      await leaveDeletedAccount()
+      return
+    }
+    if (body.error === 'wrong_password') setPassword('')
+    setError(body.message || 'Something went wrong. Please try again.')
+    setPhase('confirm')
   }
 
   return (
     <Card className="border-2 border-red-100 p-6">
       <h2 className="mb-2 text-lg font-bold text-gray-800">Delete account</h2>
       <p className="mb-3 text-sm text-gray-600">
-        This permanently deletes your StoryBloom account and everything in it, right away:
+        This permanently deletes your {PRODUCT_NAME} account and everything in it, right away:
       </p>
       <ul className="mb-3 list-disc space-y-1 pl-5 text-sm text-gray-600">
         {ACCOUNT_DELETION_ITEMS.map((item) => (
@@ -93,7 +118,7 @@ export function DeleteAccountSection() {
       {(phase === 'confirm' || phase === 'deleting') && (
         <div className="mt-2 space-y-3 rounded-xl bg-red-50 p-4">
           <Input
-            label="Your StoryBloom password"
+            label={`Your ${PRODUCT_NAME} password`}
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}

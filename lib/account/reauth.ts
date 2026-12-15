@@ -29,6 +29,16 @@ export type ReauthResult =
   | { ok: true }
   | { ok: false; reason: 'wrong_password' | 'rate_limited' | 'unavailable'; detail?: string }
 
+/**
+ * Only a real bad-password answer. Current GoTrue sends code
+ * `invalid_credentials`; older versions send a 400 with no code and the
+ * message "Invalid login credentials".
+ */
+function isWrongPassword(error: PasswordSignInError): boolean {
+  if (error.code === 'invalid_credentials') return true
+  return error.status === 400 && !error.code && /invalid login credentials/i.test(error.message)
+}
+
 export async function verifyAccountPassword(
   user: { id: string; email?: string | null },
   password: string,
@@ -49,10 +59,11 @@ export async function verifyAccountPassword(
     if (error.status === 429 || error.code === 'over_request_rate_limit') {
       return { ok: false, reason: 'rate_limited', detail: error.message }
     }
-    if (error.code === 'invalid_credentials' || error.status === 400) {
-      return { ok: false, reason: 'wrong_password' }
-    }
-    return { ok: false, reason: 'unavailable', detail: error.message }
+    if (isWrongPassword(error)) return { ok: false, reason: 'wrong_password' }
+    // Any other error (email_not_confirmed, validation, a code GoTrue adds
+    // later) is something the parent can't fix by retyping: report it as
+    // unavailable, which the route logs, rather than "wrong password".
+    return { ok: false, reason: 'unavailable', detail: error.code ? `${error.code}: ${error.message}` : error.message }
   }
   // The password must belong to the session's own account, not merely to the email.
   if (userId !== user.id) return { ok: false, reason: 'wrong_password' }

@@ -19,6 +19,24 @@ describe('verifyAccountPassword', () => {
     expect(await verifyAccountPassword(USER, 'nope', signIn)).toEqual({ ok: false, reason: 'wrong_password' })
   })
 
+  it('recognises an older GoTrue’s code-less bad-password answer', async () => {
+    const signIn = signInAs(null, { status: 400, message: 'Invalid login credentials' })
+    expect(await verifyAccountPassword(USER, 'nope', signIn)).toEqual({ ok: false, reason: 'wrong_password' })
+  })
+
+  it('does not call other 400s a wrong password', async () => {
+    for (const error of [
+      { status: 400, code: 'email_not_confirmed', message: 'Email not confirmed' },
+      { status: 400, code: 'validation_failed', message: 'Unsupported grant type' },
+      { status: 400, message: 'Something unexpected' },
+    ]) {
+      expect(await verifyAccountPassword(USER, 'hunter2', signInAs(null, error))).toMatchObject({
+        ok: false,
+        reason: 'unavailable',
+      })
+    }
+  })
+
   it('rejects a sign-in that resolves to a different user', async () => {
     const signIn = signInAs('22222222-2222-2222-2222-222222222222')
     expect(await verifyAccountPassword(USER, 'hunter2', signIn)).toEqual({ ok: false, reason: 'wrong_password' })

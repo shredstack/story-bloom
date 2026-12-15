@@ -88,6 +88,19 @@ describe('runSignOut', () => {
     expect(d.navigate).toHaveBeenCalledWith('/')
   })
 
+  it('still clears state and navigates when Supabase sign-out resolves with an error', async () => {
+    // What happens right after account deletion: the user is gone, so
+    // /logout answers 401/403 and supabase-js resolves { error } instead of throwing.
+    const calls: string[] = []
+    const d = deps({}, calls)
+    d.signOut = vi.fn(async () => {
+      calls.push('signOut')
+      return { error: { status: 403, message: 'User from sub claim in JWT does not exist' } }
+    })
+    await runSignOut('/account/delete?deleted=1', d)
+    expect(calls).toEqual(['signOut', 'clear', 'navigate:/account/delete?deleted=1'])
+  })
+
   it('never navigates off-site', async () => {
     const d = deps()
     await runSignOut('https://evil.example', d)

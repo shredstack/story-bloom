@@ -188,8 +188,53 @@ describe('deleteAccount', () => {
       'account_delete_finished',
     ])
     for (const { fields } of lines) {
-      expect(Object.keys(fields).every((k) => ['userId', 'status', 'removed', 'authUser'].includes(k))).toBe(true)
+      expect(Object.keys(fields).every((k) => ['userId', 'status', 'removed', 'authUser', 'ms', 'totalMs'].includes(k))).toBe(
+        true
+      )
     }
+  })
+
+  it('logs how long each step took, and the total', async () => {
+    const lines: { event: string; fields: Record<string, unknown> }[] = []
+    let clock = 1000
+    const tick = (ms: number) => async <T>(value: T) => {
+      clock += ms
+      return value
+    }
+    await deleteAccount(
+      USER,
+      deps({
+        now: () => clock,
+        log: (event, fields) => lines.push({ event, fields }),
+        deleteRevenueCatCustomer: vi.fn(() => tick(200)({ ok: true as const, status: 'deleted' as const })),
+        deleteStorage: vi.fn(() => tick(5000)({ ok: true as const, removed: {} })),
+        deleteAuthUser: vi.fn(() => tick(300)({ ok: true as const, status: 'deleted' as const })),
+      })
+    )
+    const byEvent = Object.fromEntries(lines.map((l) => [l.event, l.fields]))
+    expect(byEvent.account_delete_revenuecat).toMatchObject({ ms: 200 })
+    expect(byEvent.account_delete_storage).toMatchObject({ ms: 5000 })
+    expect(byEvent.account_delete_finished).toMatchObject({ ms: 300, totalMs: 5500 })
+  })
+
+  it('logs the failing step’s duration', async () => {
+    const lines: { event: string; fields: Record<string, unknown> }[] = []
+    let clock = 0
+    await deleteAccount(
+      USER,
+      deps({
+        now: () => clock,
+        log: (event, fields) => lines.push({ event, fields }),
+        deleteStorage: vi.fn(async () => {
+          clock += 61_000
+          throw new Error('timeout')
+        }),
+      })
+    )
+    expect(lines.at(-1)).toMatchObject({
+      event: 'account_delete_failed',
+      fields: { step: 'storage', ms: 61_000, totalMs: 61_000 },
+    })
   })
 })
 
