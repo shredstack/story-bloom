@@ -75,11 +75,14 @@ export function runtimeSpecifiers(fileName: string, text: string): string[] {
   return found;
 }
 
-/** Repo-relative paths (forward slashes), sorted, entry included. */
-export function runtimeImportClosure(root: string, entry: string): string[] {
+/**
+ * Repo-relative paths (forward slashes), sorted, entries included. Several
+ * entries share one walk: the union of their closures.
+ */
+export function runtimeImportClosure(root: string, entry: string | string[]): string[] {
   const options = compilerOptions(root);
   const seen = new Set<string>();
-  const stack = [join(root, entry)];
+  const stack = (Array.isArray(entry) ? entry : [entry]).map((e) => join(root, e));
   while (stack.length > 0) {
     const file = stack.pop();
     if (file === undefined || seen.has(file)) continue;

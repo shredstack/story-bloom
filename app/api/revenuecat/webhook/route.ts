@@ -13,10 +13,17 @@ export const maxDuration = 30
  * lib/revenuecat/webhook.ts.
  */
 export async function POST(request: NextRequest) {
-  const result = await handleRevenueCatWebhook(
-    request.headers.get('authorization'),
-    await request.text(),
-    supabaseWebhookDeps()
-  )
-  return NextResponse.json(result.body, { status: result.status })
+  try {
+    const result = await handleRevenueCatWebhook(
+      request.headers.get('authorization'),
+      await request.text(),
+      supabaseWebhookDeps()
+    )
+    return NextResponse.json(result.body, { status: result.status })
+  } catch (err) {
+    // Missing env or an unexpected throw. A 500 makes RevenueCat retry; the
+    // JSON body makes its delivery log say why instead of showing an HTML page.
+    console.error('RevenueCat webhook threw:', err)
+    return NextResponse.json({ error: 'internal_error' }, { status: 500 })
+  }
 }

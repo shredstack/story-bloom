@@ -77,6 +77,9 @@ interface CreatePetBody {
 
 // POST: Create a new pet
 export async function POST(request: NextRequest) {
+  // Outside the try so the catch can release a reserved portrait slot.
+  const mode = getEnforcementMode()
+  let usageId: string | null = null
   try {
     const body: CreatePetBody = await request.json()
     const {
@@ -122,8 +125,6 @@ export async function POST(request: NextRequest) {
 
     // Count the portrait (free tier: FREE_GAME_CAPS.pet_portrait) before the pet
     // exists, so a blocked request creates nothing.
-    const mode = getEnforcementMode()
-    let usageId: string | null = null
     if (generateImage) {
       const slot = await reserveCountedGameAction({ userId: user.id, feature: 'pet_portrait', childId, mode })
       if (!slot.ok) return slot.response
@@ -178,8 +179,8 @@ export async function POST(request: NextRequest) {
       .select()
       .single()
 
-    if (error) {
-      console.error('Error creating pet:', error)
+    if (error || !pet) {
+      console.error('Error creating pet:', error ?? 'no row returned')
       await finishUsage(usageId, 'failed', null, { enforcement: mode, error: 'pet_insert_failed' })
       return NextResponse.json(
         { error: 'Failed to create pet' },
@@ -187,14 +188,17 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Trigger async image generation if requested (fire and forget)
-    if (generateImage && pet) {
+    // Trigger async image generation if requested (fire and forget). From here
+    // the background job owns the slot, so the catch below must not finish it.
+    const backgroundUsageId = usageId
+    usageId = null
+    if (generateImage) {
       // Don't await - let it run in the background. If the function is cut off
       // before finishing, the reserved slot stops counting after 10 minutes.
       const startedAt = Date.now()
       generateAndSavePetImage(pet.id, imagePrompt)
         .then((result) =>
-          finishUsage(usageId, result.success ? 'succeeded' : 'failed', null, {
+          finishUsage(backgroundUsageId, result.success ? 'succeeded' : 'failed', null, {
             duration_ms: Date.now() - startedAt,
             enforcement: mode,
             source: 'create',
@@ -203,13 +207,14 @@ export async function POST(request: NextRequest) {
         )
         .catch((err) => {
           console.error('Background image generation failed:', err)
-          return finishUsage(usageId, 'failed', null, { enforcement: mode, source: 'create', error: 'threw' })
+          return finishUsage(backgroundUsageId, 'failed', null, { enforcement: mode, source: 'create', error: 'threw' })
         })
     }
 
     return NextResponse.json({ pet })
   } catch (error) {
     console.error('Error in pets POST:', error)
+    await finishUsage(usageId, 'failed', null, { enforcement: mode, error: 'threw' })
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

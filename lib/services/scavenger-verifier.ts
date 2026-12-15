@@ -29,6 +29,9 @@ export interface VerifyResult {
   kidMessage: string // friendly, shown to the child
   flagged: boolean // safety/abuse
   model: string
+  // Set only when there is no real verdict (model failed, timed out, or
+  // returned something unusable). Callers branch on this, never on the text.
+  error?: string
 }
 
 // A friendly, retry-encouraging default used when the model fails, times out, or
@@ -41,6 +44,7 @@ function fallbackResult(reason: string): VerifyResult {
     kidMessage: 'Our helper is napping — try that one again!',
     flagged: false,
     model: VERIFIER_MODEL,
+    error: reason,
   }
 }
 

@@ -198,11 +198,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       exampleObjects: prompt.example_objects || [],
     })
     // The verifier never throws: a model failure comes back as a retry-friendly
-    // default whose reasoning starts with "error:". Only a real verdict counts.
-    const verdictFailed = verdict.reasoning.startsWith('error:')
+    // default with `error` set. Only a real verdict counts.
+    const verdictFailed = verdict.error !== undefined
     await finish(verdictFailed ? 'failed' : 'succeeded', {
       model: verdict.model,
-      ...(verdictFailed ? { error: verdict.reasoning.slice(0, 200) } : {}),
+      ...(verdictFailed ? { error: verdict.error } : {}),
     })
 
     // Settings that gate cash.
