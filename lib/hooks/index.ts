@@ -1,4 +1,4 @@
-export { useStories, useGenerateStory, type PhysicalCharacteristicsForApi, type SourceIllustrationForApi } from './useStories'
+export { useStories, useGenerateStory, type GenerateStoryInput, type GenerateStoryOutcome } from './useStories'
 export { useCustomIllustrations } from './useCustomIllustrations'
 export { uploadProfileImage, deleteProfileImage } from './useProfileImage'
 export { useFontSize } from './useFontSize'

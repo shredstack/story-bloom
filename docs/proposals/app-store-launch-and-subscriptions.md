@@ -1,6 +1,6 @@
 # Proposal: App Store launch, StoryBloom Premium subscription, and store automation
 
-- **Status:** Draft spec, not started
+- **Status:** Phase 1 implemented (see [Phase 1 implementation notes](#phase-1-implementation-notes)); Phases 2–6 not started
 - **Date:** 2026-12-15
 - **Platforms:** Web (story-bloom.shredstack.net), iOS/iPadOS, Android
 - **Unblocks:** [Read to Unlock](screen-time-reading-gate.md) (it needs StoryBloom in the App Store, and it should be a Premium feature)
@@ -251,6 +251,14 @@ reserve_usage(p_user_id, p_feature, p_request_id, p_child_id, p_limits jsonb) re
 
 `finish_usage(p_id, p_status, p_story_id, p_meta)` marks the row `succeeded` or `failed`.
 
+As built in Phase 1 (`20261215135302_add_usage_events.sql`):
+- `p_limits` is `{ enforce, trial_lifetime, premium_monthly, premium_daily }`, built by `limitsFor(feature, mode)` in `lib/billing/plans.ts`. `enforce` is true only when `BILLING_ENFORCEMENT=on`; that's how "the route says enforcement isn't `on`".
+- The result is `{ id, allowed, recorded, existing, status, story_id, access_kind, reason, feature, used: { lifetime, month, day } }`. `reason` is `trial_limit`, `monthly_cap` or `daily_cap` (Phase 3's `access.ts` maps `trial_limit` to `free_stories_used`).
+- Step 3 is `access_kind := 'trial'` for everyone until Phase 3 `create or replace`s the function with the `subscriptions` / `billing_comps` check (a comment marks the spot). The premium month/day counting is already in place.
+- A row recorded over the limit (enforcement off or shadow) gets `meta.would_block`.
+- `finish_usage` returns a boolean and only moves rows out of `reserved`, so calling it twice is harmless and a late `failed` can't overwrite `succeeded`. `meta` is merged, not replaced.
+- `usage_events` has check constraints on `feature`, `status` and `access_kind`.
+
 **Both functions are executable by `service_role` only:**
 
 ```sql
@@ -261,7 +269,7 @@ The API route verifies the session with `auth.getUser()`, then calls them with t
 - A function that `authenticated` can call through PostgREST would let a signed-in user call `reserve_usage` directly with any limits or enforcement mode.
 - Limits and the `BILLING_ENFORCEMENT` kill switch stay in app code and Vercel env, where the rest of the billing rules live.
 
-**Backfill for D5:** one `usage_events` row with status `succeeded` and `meta: {"backfill": true}` for each existing `stories` row, for users who aren't comped.
+**Backfill for D5 (Phase 3, not Phase 1):** one `usage_events` row with status `succeeded` and `meta: {"backfill": true}` for each existing `stories` row, for users who aren't comped.
 
 ### Server changes
 
@@ -270,14 +278,33 @@ The API route verifies the session with `auth.getUser()`, then calls them with t
 | `lib/billing/plans.ts` | Constants: `ENTITLEMENT_ID`, `FREE_STORY_LIMIT`, `FREE_GAME_CAPS`, `MONTHLY_STORY_CAP`, `DAILY_STORY_CAP`, `PAYWALLED_FEATURES` |
 | `lib/billing/access.ts` | `getAccess(supabase, userId): AccessSummary` and `requireAccess(…, feature)` → `Response \| null` (402). Unit-tested on its own (Vitest). |
 | `app/api/billing/access/route.ts` | `GET` → `AccessSummary` |
-| `app/api/generate-story/route.ts` | **Require auth.** The body becomes `{ requestId, childId, customPrompt, illustrationId? }`. Load the child profile and illustration server-side (RLS). Then: `reserve_usage('story')` → generate → **insert the story server-side** → `finish_usage`. Return `{ storyId, … }`. |
-| `app/api/stories/generation/[requestId]/route.ts` | New `GET`: returns the story if that request finished. The client can then recover a story whose connection dropped mid-generation, which today's comments in `useStories.ts` call billed-but-lost. |
-| `app/api/ocr/route.ts` | Require auth and `requireAccess('ocr')` |
+| `app/api/generate-story/route.ts` | **Require auth.** The body becomes `{ requestId, childId, customPrompt, illustrationId? }`. Load the child profile and illustration server-side (RLS). Then: `reserve_usage('story')` → generate → **insert the story server-side** → `finish_usage`. Return `{ storyId, story, warning?, replayed? }`. *(Phase 1, done.)* |
+| `app/api/stories/generation/[requestId]/route.ts` | New `GET`: returns `{ status: 'reserved' \| 'succeeded' \| 'failed', story? }` for the caller's own request. The client recovers a story whose connection dropped mid-generation (previously "billed but lost"). *(Phase 1, done.)* |
+| `app/api/ocr/route.ts` | Require auth and record a `usage_events` row (`feature: 'ocr'`, telemetry only) *(Phase 1, done)*. `requireAccess('ocr')` in Phase 3. |
 | pet `generate-image`, scavenger `verify` | `reserve_usage` / `finish_usage` (free-tier caps) |
 | pet `interact`, `speech/*`, sentence-shenanigans, word-rescue, word-quest session routes | `requireAccess` only (cheap; not counted) |
 | `app/api/revenuecat/webhook/route.ts` | Port of Kivi's (see below) |
 | `app/api/account/route.ts` | New `DELETE`: delete the RevenueCat customer (`DELETE /v1/subscribers/{id}`), storage objects, then the auth user. Tell the user the store subscription keeps billing until they cancel it in the store. |
 | `lib/supabase/middleware.ts` | Exempt `/api/revenuecat/webhook` from the auth redirect (it isn't in the protected list today, so just check this). |
+
+### Phase 1 implementation notes
+
+Where the build differs from, or adds to, the plan above:
+
+| Area | As built |
+|------|----------|
+| Modules | `lib/billing/plans.ts` (constants, `getEnforcementMode()`, `limitsFor()`), `lib/billing/reservation.ts` (pure: reserve result + mode → route decision / HTTP), `lib/billing/messages.ts` (402 copy), `lib/billing/usage.ts` (server-only RPC wrappers), `lib/supabase/service.ts` (`createServiceClient()`), `lib/stories/generationRequest.ts` (body validation, profile mapping), `lib/stories/generationStatus.ts` and `lib/stories/recovery.ts` (client/server status logic and the polling loop), `lib/services/story-generator.ts` (the prompt and image code moved out of the route unchanged, plus telemetry). All pure parts have Vitest tests. |
+| Ledger unavailable | If `reserve_usage` errors (for example the app deploys before the migration), `off` and `shadow` **fail open**: the story is generated and saved without a ledger row. `on` fails closed with 503 `usage_unavailable`. |
+| Repeated `requestId` | Succeeded → the saved story is returned (`replayed: true`) with no new generation. Still `reserved` → 409 `generation_in_progress` (the client polls). Failed, or its story was deleted → 409 `request_already_used` (the client starts a new attempt with a new id). |
+| Old clients | A cached tab still posting the old body (`childName`, `sourceIllustration`, …) gets 400 `client_outdated` with "StoryBloom was just updated. Please refresh the page and try again." The old client shows that text as is. |
+| Illustration (SSRF) | No URL is fetched. The route loads the `custom_illustrations` row by id under RLS, checks that `storage_path` sits in the user's own folder, and downloads it from the `user-uploaded-story-illustrations` bucket with the Storage API. If the image can't be loaded or isn't JPEG/PNG/GIF/WebP, the story is written from the title and description, as the old fallback did. |
+| Story insert | Uses the service-role client, after the child's ownership was checked under RLS, because the user's access token can expire during a 30–300 s generation. |
+| Telemetry (`meta`) | `text_model`, `input_tokens`, `output_tokens`, `stop_reason`, `image_model`, `image_size`, `image_quality`, `images_requested`, `images_generated`, `image_usage` (OpenAI's image `usage`), `source_illustration`, `source_illustration_image_attached`, `duration_ms`, `enforcement`, and `error` on failure. OCR rows carry `model`, `image_bytes`, `duration_ms`. |
+| Recovery | 404 `not_found` when no row exists (or before the migration lands). A `reserved` row older than `maxDuration` + 60 s (6 min) reads as `failed`. The client polls every 4 s until `start + 330 s` (at least 15 s more), and stops after 20 s of 404s. |
+| Input limits | `customPrompt` is capped at 2,000 characters. |
+| `stories` insert policy | **Kept for now.** The new client no longer inserts stories, but dropping the policy in the same release would break the old client if the migration lands before the app deploy. Drop it in Phase 3, once old tabs are gone. |
+| `rate_limits` | Dropped in its own migration, `20261215135305_drop_rate_limits.sql`. Nothing in the repo read it. |
+| SQL checks | `scripts/verify-usage-ledger.sh` runs the concurrency, idempotency, grant and RLS checks against StoryBloom's local DB container. |
 
 **Webhook: port Kivi's, with one fix.**
 
@@ -444,7 +471,7 @@ The order matters. **Enforcement can't go `on` on the web before Premium can be 
 
 | Phase | Ships | Visible to users? | Effort (solo, rough) |
 |-------|-------|-------------------|----------------------|
-| **1. Lock down AI spend** | Auth on `generate-story` and `ocr`. `usage_events` with `reserve_usage`/`finish_usage`. Server-side story insert with `requestId` idempotency and recovery. Illustration by id (SSRF fix). Drop `rate_limits`. `BILLING_ENFORCEMENT=off`. Cost telemetry in `meta`. | No | 2–3 days |
+| **1. Lock down AI spend** ✅ Implemented (2026-12-15) | Auth on `generate-story` and `ocr`. `usage_events` with `reserve_usage`/`finish_usage`. Server-side story insert with `requestId` idempotency and recovery. Illustration by id (SSRF fix). Drop `rate_limits`. `BILLING_ENFORCEMENT=off`. Cost telemetry in `meta`. | No | 2–3 days |
 | **2. Compliance** | `/privacy`, `/terms`, account deletion, `Purchases.logOut` hook point | Yes, small | 1–2 days |
 | **3. Billing backend + catalog** | `subscriptions`, `billing_comps`, webhook, `/api/billing/access`, `requireAccess` on all routes, D5 backfill and comps. Port `store-sync`, the catalog, and `ci.yml`. First catalog apply. `BILLING_ENFORCEMENT=shadow`. | No | 3–5 days |
 | **4. Native release pipeline + paywall UI** | Port `store-release` and the workflows. RevenueCat plugin. `PaywallSheet`, settings, badges, lock states (visible only under `shadow`/`on`). First TestFlight and Play closed-testing builds. Sandbox test matrix. | Testers only | 4–6 days + Apple processing |

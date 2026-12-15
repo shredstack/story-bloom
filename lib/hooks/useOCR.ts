@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from 'react'
 import type { ExtractedSentence, OCRResult } from '@/lib/types'
+import { redirectToSignIn } from '@/lib/api/redirectToSignIn'
 
 interface UseOCRReturn {
   isProcessing: boolean
@@ -179,6 +180,12 @@ export function useOCR(): UseOCRReturn {
 
         setProgress(80)
         setProgressStatus('Extracting text...')
+
+        if (response.status === 401) {
+          // Signed out or session expired: OCR needs an account now.
+          redirectToSignIn()
+          throw new Error('Please sign in again to scan a worksheet.')
+        }
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => ({}))

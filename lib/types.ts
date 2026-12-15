@@ -55,13 +55,6 @@ export interface Story {
   created_at: string;
 }
 
-export interface StoryGenerationResponse {
-  title: string;
-  content: string;
-  illustrations: Illustration[];
-  warning?: string;
-}
-
 export type FontSize = 'small' | 'medium' | 'large' | 'extra-large';
 
 export const FONT_SIZE_CLASSES: Record<FontSize, string> = {
