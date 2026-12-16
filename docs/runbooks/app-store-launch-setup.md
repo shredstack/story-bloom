@@ -74,10 +74,10 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
 
 **Unblocks:** products loading at all, even in sandbox.
 
-**Seller name decision (spec D9).** The App Store and Play listings show the *developer account's* legal name as the seller. In App Store Connect → Business, and in Play Console → Settings → Developer account, check the legal entity. If it says Kivi Wellness and you don't want StoryBloom sold under that name, **stop here** and decide on a separate account before creating app records. Moving an app later is painful.
+**Seller name (spec D9, decided).** The App Store and Play listings show the *developer account's* legal name as the seller: **Sarah Dorich** (individual account), which is `LEGAL_ENTITY` in `lib/legal.ts`. If that ever changes (e.g. to an LLC), change it there and in both consoles before submitting. Moving an app between accounts later is painful.
 
 **Apple** (App Store Connect → Business):
-- [ ] **Paid Apps agreement** is *Active*.
+- [x] **Paid Apps agreement** is *Active* (checked Dec 16, 2026).
 - [ ] Tax forms and banking are *Active*. These are shared with Kivi, so they should already be done.
 - [ ] **App Store Small Business Program**: confirm enrolled (15% commission). Enrollment is per account.
 
@@ -101,7 +101,9 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
    - Platform iOS, name **StoryBloom**. If the name is taken, use something like "StoryBloom: Kids Reading". Name and subtitle come from `lib/brand.ts` afterwards.
    - Language English (U.S.), bundle id from step 1, SKU `storybloom-ios`, user access Full.
 3. App Information:
-   - Category **Education**. Don't opt into the Kids Category (spec D8).
+   - Primary category **Education**, secondary **Books**. Don't opt into the Kids Category (spec D8).
+   - Name and subtitle: type them to match `lib/brand.ts` (`productName`, `tagline`). `npm run store:listing` overwrites them from there afterwards, so change them in code, not in the console.
+   - License agreement: keep Apple's standard EULA. The description links the Terms of Use (Guideline 3.1.2).
    - Fill in the **age rating** questionnaire; it should come out 4+.
    - Content rights: "does not contain third-party content".
 4. App Privacy:
@@ -113,8 +115,8 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
    - This writes `DEVELOPMENT_TEAM` into `project.pbxproj`; CI's cloud-managed signing needs it. It should match `teamID` in `ios/App/ExportOptions.plist`.
    - Merging a `project.pbxproj` change starts `release_native.yml`. Before step 6 its build jobs skip cleanly. After step 6 that merge is a real release, so merge this one before step 6.
    - Check that `ITSAppUsesNonExemptEncryption` = `NO` is in `Info.plist` (the Phase 4 PR added it).
-7. Copy the app's **Apple ID** (App Store Connect → App Information → General) into `APP_STORE_ID` in `lib/billing/storeLinks.ts`, in a small PR. Until then the web paywall tells parents to search the App Store for StoryBloom instead of linking to it.
 6. Sandbox testers (Users and Access → Sandbox): the existing Kivi testers work for StoryBloom too. Their storefront must be **United States**.
+7. Copy the app's **Apple ID** (App Store Connect → App Information → General) into `APP_STORE_ID` in `lib/billing/storeLinks.ts`, in a small PR. Until then the web paywall tells parents to search the App Store for StoryBloom instead of linking to it.
 
 ### Google Play
 

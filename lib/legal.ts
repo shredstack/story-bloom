@@ -11,8 +11,8 @@
 
 import { BRAND } from './brand'
 
-/** The seller / legal entity (spec decision D9). */
-export const LEGAL_ENTITY = '[LEGAL ENTITY NAME]'
+/** The seller / legal entity (spec decision D9): the developer accounts' legal name. */
+export const LEGAL_ENTITY = 'Sarah Dorich'
 /** Contact for privacy requests and support. Not a personal address. */
 export const CONTACT_EMAIL = 'shredstacksarah@gmail.com'
 export const MAILING_ADDRESS = '487 E 12600 S, Draper, UT 84020'

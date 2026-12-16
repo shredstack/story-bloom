@@ -55,7 +55,7 @@ Each one has a recommendation; the rest of this doc assumes it.
 | D6 | Fair-use cap | **60 new stories per account per calendar month, plus 15 per day** | About 2 a day for a whole family. It only protects margin against outliers. |
 | D7 | Markets | **United States only** at launch | One price, one listing, one tax regime. Adding a market is a catalog edit plus listing copy. |
 | D8 | Apple Kids Category | **Don't opt in for v1. Primary category Education, rated 4+.** Still follow the Kids rules: parental gate before the paywall and before outbound links, no third-party analytics or ads (we have none). | Kids Category reviews are stricter (Guidelines 1.3 / 5.1.4) and can be opted into later. Google's Families policy will still apply on Play (see [Store compliance](#store-compliance-blockers)). |
-| D9 | Seller name | **Confirm** you're happy with StoryBloom being sold under the same Apple and Google developer accounts as Kivi. The **seller name** on the listing is that account's legal entity. | Kivi's Apple team is `VWU4D8FPH8`. If it's enrolled as Kivi Wellness, StoryBloom would show "Kivi Wellness" as the seller. Moving an app between teams later is possible but tedious. |
+| D9 | Seller name | **Decided:** sold under the same Apple and Google developer accounts as Kivi. The account is an individual one, so the **seller name** on the listing is **Sarah Dorich** (`LEGAL_ENTITY` in `lib/legal.ts`). | Kivi's Apple team is `VWU4D8FPH8`. If it's enrolled as Kivi Wellness, StoryBloom would show "Kivi Wellness" as the seller. Moving an app between teams later is possible but tedious. |
 
 ---
 
