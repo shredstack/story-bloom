@@ -30,6 +30,8 @@ export const LEGAL_PATHS = {
   privacy: '/privacy',
   terms: '/terms',
   deleteAccount: '/account/delete',
+  /** Who the app is for: the App Store "Age Suitability URL". */
+  ages: '/ages',
   /** Where a signed-in parent deletes the account (behind the parental gate). */
   parentAccount: '/parent/account',
 } as const

@@ -104,7 +104,8 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
    - Primary category **Education**, secondary **Books**. Don't opt into the Kids Category (spec D8).
    - Name and subtitle: type them to match `lib/brand.ts` (`productName`, `tagline`). `npm run store:listing` overwrites them from there afterwards, so change them in code, not in the console.
    - License agreement: keep Apple's standard EULA. The description links the Terms of Use (Guideline 3.1.2).
-   - Fill in the **age rating** questionnaire; it should come out 4+.
+   - Fill in the **age rating** questionnaire; it should come out 4+. Leave **Made for Kids** off (that's the Kids Category, and it's what asks for a 5-and-under / 6–8 / 9–11 band). Answer from what the app does: parental controls **Yes** (Parent PIN or grown-up math gate), age assurance **No**, and no unrestricted web access, user-generated content shared between users, chat, ads, location or mature content.
+   - **Age Suitability URL**: `https://story-bloom.shredstack.net/ages` (`app/(legal)/ages/page.tsx`). Keep that page true of the app when features change.
    - Content rights: "does not contain third-party content".
 4. App Privacy:
    - Privacy policy URL `https://story-bloom.shredstack.net/privacy`. The page ships in spec Phase 2; it must be live before you submit.

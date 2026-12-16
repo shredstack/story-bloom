@@ -5,8 +5,9 @@ import { LegalLinks } from '@/components/legal/LegalLinks'
 import { LEGAL_DRAFT, LEGAL_ENTITY, PRODUCT_NAME } from '@/lib/legal'
 
 /**
- * Public chrome for /privacy, /terms and /account/delete. Outside (protected)
- * and not in the middleware's protected list, so all three render signed out:
+ * Public chrome for /privacy, /terms, /account/delete and /ages. Outside
+ * (protected) and not in the middleware's protected list, so all four render
+ * signed out:
  * App Store and Play reviewers open them without an account, and Play links
  * to /account/delete. Reader width, no app header.
  */
