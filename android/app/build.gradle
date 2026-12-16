@@ -1,5 +1,19 @@
 apply plugin: 'com.android.application'
 
+// Release signing (docs/runbooks/app-store-launch-setup.md, step 5.3). The
+// upload keystore and its passwords live OUTSIDE the repo; android/keystore.properties
+// only points at them and is gitignored (see keystore.properties.example). When
+// the file is absent (a fresh clone, a debug build) release builds stay
+// unsigned rather than failing, so `assembleDebug` and IDE builds keep working.
+// release_native.yml writes the file from Secret Manager and refuses to upload
+// unless `signingReport` shows the release config.
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def hasReleaseKeystore = keystorePropertiesFile.exists()
+def keystoreProperties = new Properties()
+if (hasReleaseKeystore) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
 android {
     namespace = "com.shredstack.storybloom"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,6 +21,10 @@ android {
         applicationId "com.shredstack.storybloom"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // versionCode is Play's ordering key and must strictly increase on every
+        // upload; versionName is what people see. Both move only through
+        // `npm run native:version`, in step with the iOS
+        // MARKETING_VERSION / CURRENT_PROJECT_VERSION pair.
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -16,8 +34,23 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            } else {
+                logger.warn("android/keystore.properties not found: the release build will be UNSIGNED and Play will reject it. See docs/runbooks/app-store-launch-setup.md step 5.3.")
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

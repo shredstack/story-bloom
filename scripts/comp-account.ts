@@ -12,54 +12,13 @@
  * Dry run unless --apply; --apply also asks you to type the project host.
  * Runbook: docs/runbooks/app-store-launch-setup.md → "Comps".
  */
-import { createInterface } from 'node:readline/promises'
-import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { config } from 'dotenv'
-import {
-  USAGE,
-  describeTarget,
-  parseCompArgs,
-  planLine,
-  projectLabel,
-  type CompTarget,
-  type ExistingComp,
-} from './lib/comp-account'
-
-async function resolveUserId(db: SupabaseClient, target: CompTarget): Promise<string | null> {
-  if (target.kind === 'user') {
-    const { data, error } = await db.auth.admin.getUserById(target.userId)
-    if (error) {
-      if (error.status === 404 || /not found/i.test(error.message)) return null
-      throw new Error(`user lookup failed: ${error.message}`)
-    }
-    return data.user?.id ?? null
-  }
-  // No lookup-by-email in the admin API: page through users (fine at this scale).
-  for (let page = 1; ; page++) {
-    const { data, error } = await db.auth.admin.listUsers({ page, perPage: 1000 })
-    if (error) throw new Error(`listing users failed: ${error.message}`)
-    const hit = data.users.find((u) => u.email?.toLowerCase() === target.email)
-    if (hit) return hit.id
-    if (data.users.length < 1000) return null
-  }
-}
+import { adminClientFromEnvFile, confirmHost, resolveUserId } from './lib/admin-client'
+import { USAGE, describeTarget, parseCompArgs, planLine, type ExistingComp } from './lib/comp-account'
 
 async function main() {
   const cmd = parseCompArgs(process.argv.slice(2))
-  const envFile = cmd.envFile.replace(/^~(?=\/)/, homedir())
-  if (!existsSync(envFile)) throw new Error(`env file not found: ${envFile}`)
-
-  // Read ONLY the named file, so the shell's or .env.local's project is never used by accident.
-  const env: Record<string, string> = {}
-  config({ path: envFile, processEnv: env, quiet: true })
-  const url = env.NEXT_PUBLIC_SUPABASE_URL
-  const key = env.SUPABASE_SERVICE_ROLE_KEY
-  if (!url || !key) throw new Error(`${envFile} must set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY`)
-
-  const project = projectLabel(url)
-  const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+  // Reads ONLY the named file, so the shell's or .env.local's project is never used by accident.
+  const { db, url, project } = adminClientFromEnvFile(cmd.envFile)
   console.log(`Project: ${project}`)
 
   if (cmd.action === 'list') {
@@ -89,11 +48,7 @@ async function main() {
     return
   }
 
-  const host = new URL(url).host
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  const typed = (await rl.question(`Type the project host (${host}) to write: `)).trim()
-  rl.close()
-  if (typed !== host) {
+  if (!(await confirmHost(url))) {
     console.log('Not confirmed. Nothing written.')
     process.exitCode = 1
     return

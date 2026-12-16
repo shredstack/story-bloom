@@ -8,6 +8,7 @@ import { Card } from '@/components/ui';
 import { useSpeechSynthesis } from '@/lib/hooks/useSpeechSynthesis';
 import type { Pet, InteractionType, HabitatType, PetType, ImageGenerationStatus } from '@/lib/types';
 import { XP_PER_LEVEL, PET_DEFAULT_HABITATS } from '@/lib/types';
+import { billingFetch } from '@/lib/billing/billingFetch';
 
 interface PageProps {
   params: Promise<{ petId: string }>;
@@ -150,7 +151,7 @@ export default function PetDetailPage({ params }: PageProps) {
     setPetResponse(null);
 
     try {
-      const response = await fetch(`/api/word-quest/pets/${petId}/interact`, {
+      const response = await billingFetch(`/api/word-quest/pets/${petId}/interact`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef } from 'react'
 import type { PracticeWord, PracticeSession, PracticeAttemptResult } from '@/lib/types'
 import { isWordMatch } from '@/lib/utils/wordMatch'
+import { billingFetch } from '@/lib/billing/billingFetch'
 
 interface UseWordQuestOptions {
   childId: string
@@ -58,7 +59,7 @@ export function useWordQuest(options: UseWordQuestOptions): UseWordQuestReturn {
     setError(null)
 
     try {
-      const response = await fetch('/api/word-quest/words', {
+      const response = await billingFetch('/api/word-quest/words', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

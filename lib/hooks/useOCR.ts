@@ -3,6 +3,7 @@
 import { useState, useCallback } from 'react'
 import type { ExtractedSentence, OCRResult } from '@/lib/types'
 import { redirectToSignIn } from '@/lib/api/redirectToSignIn'
+import { billingFetch } from '@/lib/billing/billingFetch'
 
 interface UseOCRReturn {
   isProcessing: boolean
@@ -173,7 +174,7 @@ export function useOCR(): UseOCRReturn {
         setProgress(20)
         setProgressStatus('Processing image...')
 
-        const response = await fetch('/api/ocr', {
+        const response = await billingFetch('/api/ocr', {
           method: 'POST',
           body: formData,
         })

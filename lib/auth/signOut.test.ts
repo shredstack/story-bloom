@@ -151,7 +151,7 @@ describe('account-scoped client state', () => {
 })
 
 describe('purchases hook point', () => {
-  it('is registered and is a no-op until Phase 4', async () => {
+  it('is registered, and is a no-op off native (no RevenueCat plugin)', async () => {
     expect(PRE_SIGN_OUT_HOOKS.map((h) => h.name)).toEqual(['purchases'])
     await expect(logOutPurchases()).resolves.toBeUndefined()
   })

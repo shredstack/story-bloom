@@ -2,8 +2,7 @@
 
 import Link from 'next/link'
 import type { ReactNode } from 'react'
-import { ParentPinModal } from '@/components/parent/ParentPinModal'
-import { GrownUpMathGate } from '@/components/games/GrownUpMathGate'
+import { GrownUpPrompt } from '@/components/games/GrownUpPrompt'
 import type { UseGrownUpUnlockReturn } from '@/lib/hooks/useGrownUpUnlock'
 
 interface GrownUpCheckBarProps {
@@ -78,19 +77,7 @@ export function GrownUpCheckBar({
         </button>
       )}
 
-      {unlock.isPrompting &&
-        (unlock.challenge === 'pin' ? (
-          <ParentPinModal
-            mode="verify"
-            onSuccess={unlock.confirmUnlock}
-            onCancel={unlock.cancelUnlock}
-          />
-        ) : (
-          <GrownUpMathGate
-            onSuccess={unlock.confirmUnlock}
-            onCancel={unlock.cancelUnlock}
-          />
-        ))}
+      <GrownUpPrompt unlock={unlock} />
     </section>
   )
 }

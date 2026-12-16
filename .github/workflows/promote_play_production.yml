@@ -1,0 +1,175 @@
+name: Promote Android to production
+
+# Puts the Android build testers already have on Google Play production, raises
+# its staged rollout, or halts it. Nothing is built or uploaded: production
+# takes the release on closed testing (`alpha`), which release_native.yml put
+# there on merge, with its name and release notes. So production is always a
+# build that was tested. `workflow_dispatch` only; nothing fires it by accident.
+# Ported from KiviWellness. Spec: docs/proposals/app-store-launch-and-subscriptions.md
+# ("Native release pipeline") · Runbook: docs/runbooks/app-store-launch-setup.md.
+#
+# Its own Google identity, not release_native.yml's. That one runs on every
+# merge next to Gradle, CocoaPods and npm code, so it holds testing rights only.
+# This job impersonates `storybloom-play-production`, which has Play production rights
+# and no Secret Manager access, through its own Workload Identity pool. That
+# pool's condition admits only this repository, `refs/heads/main` and this
+# workflow file (runbook step 5.2), and Google enforces it.
+#
+# On GitHub Free there are no required reviewers, so the `authorize` job holds
+# the gate instead: the confirmation phrase and the actor allowlist, checked
+# before any job can mint a Google token.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "release: put the tested build on production, or raise its rollout. halt: stop a staged rollout."
+        required: true
+        default: release
+        type: choice
+        options: [release, halt]
+      version_code:
+        description: "Build to release. Blank = the one build on closed testing."
+        required: false
+        default: ""
+      rollout:
+        description: "Rollout % (release only). 100 = everyone."
+        required: false
+        default: "100"
+        type: choice
+        options: ["100", "50", "20", "10", "5", "1"]
+      dry_run:
+        description: "Read Play and show the change; change nothing"
+        required: false
+        default: false
+        type: boolean
+      confirm:
+        description: "Type 'promote-play-production' to proceed (not needed for a dry run)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Shares release_native.yml's group: two Play edits must not race.
+concurrency:
+  group: store-release
+  cancel-in-progress: false
+
+env:
+  # Who may change production. Space-separated GitHub logins.
+  PROMOTERS: "sarahdorich"
+
+jobs:
+  # No `id-token` here, so an unauthorized dispatch is refused before anything
+  # can sign in to Google.
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Both people count: on a re-run `github.actor` is still whoever started
+      # the run, and `github.triggering_actor` is whoever pressed re-run.
+      - name: Check the branch, the confirmation and the allowlist
+        env:
+          REF: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          CONFIRM: ${{ inputs.confirm }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Run this from main (got $REF)."
+            exit 1
+          fi
+          if [ "$DRY_RUN" != "true" ] && [ "$CONFIRM" != "promote-play-production" ]; then
+            echo "::error::This changes production on Google Play. Re-run and type 'promote-play-production' in the confirm field, or tick dry_run."
+            exit 1
+          fi
+          for person in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            allowed=false
+            for login in $PROMOTERS; do
+              if [ "$login" = "$person" ]; then allowed=true; fi
+            done
+            if [ "$allowed" != "true" ]; then
+              echo "::error::$person is not on the allowlist ($PROMOTERS)."
+              exit 1
+            fi
+          done
+          echo "$ACTOR may change Play production"
+
+  promote:
+    needs: authorize
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # the OIDC token Google exchanges for the production identity
+    steps:
+      # "Re-run failed jobs" re-runs this job alone, reusing `authorize`'s
+      # success, so whoever pressed re-run is checked again here, first, before
+      # any other step runs in a job that can mint a Google token.
+      - name: Check who started this attempt
+        env:
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          for login in $PROMOTERS; do
+            if [ "$login" = "$TRIGGERING_ACTOR" ]; then exit 0; fi
+          done
+          echo "::error::$TRIGGERING_ACTOR is not on the allowlist ($PROMOTERS)."
+          exit 1
+
+      # A manual run fails loudly rather than skipping: someone is waiting on it.
+      - name: Check the production identity is configured
+        env:
+          CONFIGURED: ${{ vars.GCP_PLAY_PRODUCTION_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_PLAY_PRODUCTION_SERVICE_ACCOUNT != '' }}
+        run: |
+          if [ "$CONFIGURED" != "true" ]; then
+            echo "::error::GCP_PLAY_PRODUCTION_WORKLOAD_IDENTITY_PROVIDER and GCP_PLAY_PRODUCTION_SERVICE_ACCOUNT aren't set. See docs/runbooks/app-store-launch-setup.md steps 5.2 and 6."
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # No shared cache in a job that can sign in: see setup-deps' `cache` input.
+      - uses: ./.github/actions/setup-deps
+        with:
+          cache: "false"
+
+      # The credential file is keyless: it holds no secret, only how to exchange
+      # this job's OIDC token. Signing in last doesn't fence the install off:
+      # any step in a job with `id-token: write` (an npm install script too)
+      # can mint that token. What fences it is a registry install with no
+      # shared cache, and Google admitting only this workflow on main.
+      - id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_PLAY_PRODUCTION_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAY_PRODUCTION_SERVICE_ACCOUNT }}
+
+      # Inputs reach the script as environment variables, never spliced into
+      # the shell. The script validates them and refuses anything Play
+      # shouldn't get; a refusal or failure leaves no edit behind.
+      - name: Change Play production
+        env:
+          # The production identity's own variable: the script never falls
+          # back to the store-catalog or release keys for a production change.
+          PLAY_PRODUCTION_SA_PATH: ${{ steps.gcp.outputs.credentials_file_path }}
+          ACTION: ${{ inputs.action }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          ROLLOUT: ${{ inputs.rollout }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$ACTION" = "halt" ]; then
+            args+=(--halt)
+          else
+            args+=(--rollout "$ROLLOUT")
+            if [ -n "$VERSION_CODE" ]; then args+=(--version-code "$VERSION_CODE"); fi
+          fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          npm run -s store:release:android:production -- "${args[@]}"

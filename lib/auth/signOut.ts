@@ -4,8 +4,9 @@
  *
  * Order:
  * 1. Pre-sign-out hooks, while the session still exists. Today that's only
- *    logOutPurchases(), a no-op until Phase 4 installs RevenueCat. A hook that
- *    fails or hangs is logged and skipped: it never blocks signing out.
+ *    logOutPurchases(), which drops the RevenueCat identity in the native app.
+ *    A hook that fails or hangs is logged and skipped: it never blocks
+ *    signing out.
  * 2. Revoke the Supabase session. A network failure is swallowed: the local
  *    session is cleared either way, and the middleware gates the app.
  * 3. Clear this device's per-account client state (the parent-PIN "verified"
@@ -56,18 +57,16 @@ export function safeRedirectPath(redirectTo: string | undefined): string {
 }
 
 /**
- * PHASE 4 HOOK POINT: drop the RevenueCat native session so the next parent
- * signed in on a shared iPad doesn't inherit Premium. Once
- * @revenuecat/purchases-capacitor is installed, this becomes:
- *
- *   if (!Capacitor.isPluginAvailable('Purchases')) return
- *   const { Purchases } = await import('@revenuecat/purchases-capacitor')
- *   await Purchases.logOut()
- *
- * Gate on the plugin, not on isNativePlatform(): the web layer can reach a
- * native binary that predates the plugin. Until then: a no-op.
+ * Drop the RevenueCat native identity so the next parent signed in on a shared
+ * iPad doesn't inherit Premium. A no-op on the web and in a binary without the
+ * plugin (lib/revenuecat/client.ts gates on the plugin, not on the platform).
+ * Imported lazily so the web bundle's sign-out path and the node tests never
+ * load the native SDK.
  */
-export async function logOutPurchases(): Promise<void> {}
+export async function logOutPurchases(): Promise<void> {
+  const { logoutRevenueCat } = await import('@/lib/revenuecat/client')
+  await logoutRevenueCat()
+}
 
 export type SignOutHook = { name: string; run: () => Promise<void> }
 

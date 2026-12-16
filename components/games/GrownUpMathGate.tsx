@@ -6,6 +6,8 @@ import { Card, Button } from '@/components/ui'
 interface GrownUpMathGateProps {
   onSuccess: () => void
   onCancel: () => void
+  /** What the grown-up is unlocking, finishing "Answer this to …". */
+  purpose?: string
 }
 
 /** Both factors ≥ 3 so the answer is never reachable by counting on fingers. */
@@ -27,7 +29,7 @@ function newQuestion(): { a: number; b: number } {
  * It is a speed bump, not a lock. A child who can do 7 × 11 can also read the
  * word. Families who want the real thing get pointed at the Parent PIN.
  */
-export function GrownUpMathGate({ onSuccess, onCancel }: GrownUpMathGateProps) {
+export function GrownUpMathGate({ onSuccess, onCancel, purpose = 'mark your child\'s reading' }: GrownUpMathGateProps) {
   const [question, setQuestion] = useState(newQuestion)
   const [answer, setAnswer] = useState('')
   const [error, setError] = useState(false)
@@ -58,7 +60,7 @@ export function GrownUpMathGate({ onSuccess, onCancel }: GrownUpMathGateProps) {
           </div>
           <h2 className="text-xl font-bold text-gray-800 mb-2">Grown-ups only</h2>
           <p className="text-gray-600 text-sm">
-            Answer this to mark your child&apos;s reading.
+            Answer this to {purpose}.
           </p>
         </div>
 

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  `xcodebuild -exportArchive` settings for the store-release workflow
+  (.github/workflows/release_native.yml): sign for App Store Connect with
+  automatic (cloud-managed) signing and upload straight to it. The build
+  numbers come from `npm run native:version`, never from Xcode. teamID is the
+  Apple team StoryBloom shares with KiviWellness (runbook, "Facts").
+-->
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>destination</key>
+	<string>upload</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>teamID</key>
+	<string>VWU4D8FPH8</string>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>uploadSymbols</key>
+	<true/>
+</dict>
+</plist>
