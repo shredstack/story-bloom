@@ -15,6 +15,7 @@ import type {
   ReadingReactionType,
   PetReadingReaction,
 } from '@/lib/types';
+import { billingFetch } from '@/lib/billing/billingFetch';
 
 interface UsePetsOptions {
   childId: string;
@@ -158,7 +159,7 @@ export function usePets({ childId }: UsePetsOptions): UsePetsReturn {
       if (!childId) return null;
 
       try {
-        const response = await fetch('/api/word-quest/pets', {
+        const response = await billingFetch('/api/word-quest/pets', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ childId, petType, name, generateImage: false }),
@@ -188,7 +189,7 @@ export function usePets({ childId }: UsePetsOptions): UsePetsReturn {
       if (!childId) return null;
 
       try {
-        const response = await fetch('/api/word-quest/pets', {
+        const response = await billingFetch('/api/word-quest/pets', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -221,7 +222,7 @@ export function usePets({ childId }: UsePetsOptions): UsePetsReturn {
       interaction: InteractionType
     ): Promise<InteractionResult | null> => {
       try {
-        const response = await fetch(`/api/word-quest/pets/${petId}/interact`, {
+        const response = await billingFetch(`/api/word-quest/pets/${petId}/interact`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ interactionType: interaction }),
@@ -277,7 +278,7 @@ export function usePets({ childId }: UsePetsOptions): UsePetsReturn {
       customization?: PetCustomization
     ): Promise<{ success: boolean; imageUrl?: string }> => {
       try {
-        const response = await fetch(
+        const response = await billingFetch(
           `/api/word-quest/pets/${petId}/generate-image`,
           {
             method: 'POST',

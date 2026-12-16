@@ -6,6 +6,8 @@ import { Button, Card } from '@/components/ui'
 import { PetCard } from '@/components/word-quest'
 import { usePets } from '@/lib/hooks/usePets'
 import { useStrugglingWords } from '@/lib/hooks/useStrugglingWords'
+import { useBilling } from '@/components/billing/BillingProvider'
+import type { PaywalledFeature } from '@/lib/billing/plans'
 
 interface GameCardProps {
   title: string
@@ -15,10 +17,14 @@ interface GameCardProps {
   color: string
   available: boolean
   badge?: number
+  /** The paywall feature this game starts (locks the card when access is locked). */
+  feature: PaywalledFeature
 }
 
-function GameCard({ title, description, icon, href, color, available, badge }: GameCardProps) {
+function GameCard({ title, description, icon, href, color, available, badge, feature }: GameCardProps) {
   const router = useRouter()
+  const { lockFor, openPaywall } = useBilling()
+  const lock = lockFor(feature)
 
   return (
     <Card
@@ -26,7 +32,12 @@ function GameCard({ title, description, icon, href, color, available, badge }: G
         relative overflow-hidden cursor-pointer transition-all duration-200
         ${available ? 'hover:shadow-lg hover:scale-[1.02]' : 'opacity-60'}
       `}
-      onClick={() => available && router.push(href)}
+      onClick={() => {
+        if (!available) return
+        // Locked: the card says "Ask a grown-up", so the paywall opens at its gate.
+        if (lock.locked) openPaywall('game', lock.reason)
+        else router.push(href)
+      }}
     >
       <div className={`absolute top-0 left-0 right-0 h-2 ${color}`} />
       {badge !== undefined && badge > 0 && (
@@ -38,7 +49,11 @@ function GameCard({ title, description, icon, href, color, available, badge }: G
         <div className="text-5xl mb-4">{icon}</div>
         <h3 className="text-xl font-bold text-gray-800 mb-2">{title}</h3>
         <p className="text-gray-600 text-sm mb-4">{description}</p>
-        {available ? (
+        {available && lock.locked ? (
+          <span className="inline-block px-4 py-2 bg-gray-100 text-gray-700 rounded-full text-sm font-semibold">
+            🔒 Ask a grown-up
+          </span>
+        ) : available ? (
           <Button
             size="sm"
             className={`${color.replace('bg-', 'bg-opacity-90 ')}`}
@@ -120,6 +135,7 @@ export default function GamesPage() {
           href="/games/word-quest"
           color="bg-primary-500"
           available={true}
+          feature="word_quest"
         />
         <GameCard
           title="Sentence Shenanigans"
@@ -128,6 +144,7 @@ export default function GamesPage() {
           href="/games/sentence-shenanigans"
           color="bg-secondary-500"
           available={true}
+          feature="sentence_shenanigans"
         />
         <GameCard
           title="Word Rescue"
@@ -137,6 +154,7 @@ export default function GamesPage() {
           color="bg-amber-500"
           available={wordsNeedingPractice > 0}
           badge={wordsNeedingPractice}
+          feature="word_rescue"
         />
         <GameCard
           title="Scavenger Hunt"
@@ -145,6 +163,7 @@ export default function GamesPage() {
           href="/games/scavenger-hunt"
           color="bg-emerald-500"
           available={true}
+          feature="scavenger_hunt"
         />
       </div>
 

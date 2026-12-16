@@ -8,6 +8,7 @@ import type {
   WordRescueStats,
   WordCheckResult,
 } from '@/lib/types'
+import { billingFetch } from '@/lib/billing/billingFetch'
 
 interface UseWordRescueOptions {
   childId: string
@@ -70,7 +71,7 @@ export function useWordRescue({ childId }: UseWordRescueOptions): UseWordRescueR
       setError(null)
 
       try {
-        const response = await fetch('/api/word-rescue/sessions', {
+        const response = await billingFetch('/api/word-rescue/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ childId, buddyPetId }),

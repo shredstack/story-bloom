@@ -7,6 +7,7 @@ import { Card, Button } from '@/components/ui'
 import { ParentPinModal } from '@/components/parent/ParentPinModal'
 import { AnswerCheckModeCard } from '@/components/parent/AnswerCheckModeCard'
 import { LegalLinks } from '@/components/legal/LegalLinks'
+import { useBilling } from '@/components/billing/BillingProvider'
 
 interface ParentCardProps {
   title: string
@@ -35,6 +36,9 @@ function ParentCard({ title, description, icon, href, color }: ParentCardProps) 
 
 export default function ParentPage() {
   const { selectedChild } = useChild()
+  // Only where the paywall UI is active (lib/billing/paywall.ts): before
+  // launch that's the native app, so web families see nothing new.
+  const { active: billingActive } = useBilling()
   const [hasPin, setHasPin] = useState<boolean | null>(null)
   const [showPinModal, setShowPinModal] = useState(false)
   const [pinModalMode, setPinModalMode] = useState<'setup' | 'change'>('setup')
@@ -150,6 +154,15 @@ export default function ParentPage() {
           href="/parent/scavenger-finds"
           color="bg-emerald-500"
         />
+        {billingActive && (
+          <ParentCard
+            title="Subscription"
+            description="Your plan, free stories left, restore or manage purchases"
+            icon="🌱"
+            href="/parent/subscription"
+            color="bg-primary-500"
+          />
+        )}
         <ParentCard
           title="Account & Privacy"
           description="Privacy policy, terms of use, and deleting your account"

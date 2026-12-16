@@ -1,0 +1,705 @@
+name: Release Native Apps
+
+# Builds the signed Android bundle and the iOS archive when a merge to `main`
+# carries a new native build number (`npm run native:version` writes it), and
+# uploads them: Android to a Play testing track (closed testing by default),
+# iOS to TestFlight. Ported from KiviWellness. Release notes come from
+# store-assets/release-notes/en-US.txt; the App Store reviewer's notes from
+# store-assets/app-review/notes.txt, which a merge that changes only them
+# writes on its own (`review-notes`); the store listing (description,
+# keywords, …) from store-assets/listing/ (`listing`). A store that already has
+# the build number is skipped, so a build uploaded by hand is never uploaded
+# again. Nothing here touches production: Play production is
+# promote_play_production.yml (by hand), and App Store submission is manual.
+# Spec: docs/proposals/app-store-launch-and-subscriptions.md ("Native release
+# pipeline") · Runbook: docs/runbooks/app-store-launch-setup.md.
+#
+# The signing keys are NOT in GitHub: GitHub Free can't stop a branch's
+# workflow from reading a secret. They live in Google Secret Manager, and the
+# Play account is keyless. A job signs in with GitHub's OIDC token through
+# Workload Identity Federation, and Google's attribute condition admits only
+# this repository, `refs/heads/main` and this workflow file (runbook step 5.2).
+# Until the GCP_* and ASC_RELEASE_* variables exist, every build job skips
+# cleanly. Every job also refuses any ref but main.
+#
+# StoryBloom differs from Kivi in three places: `webDir` (out/) is gitignored,
+# so the jobs write the offline page with scripts/build-mobile.sh before
+# syncing; iOS uses Swift Package Manager (no CocoaPods, no .xcworkspace), and
+# the committed Package.resolved is the lock; and there is no watch app.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - android/app/build.gradle
+      - ios/App/App.xcodeproj/project.pbxproj
+      - store-assets/app-review/**
+      - store-assets/listing/**
+      - lib/brand.ts
+
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Which app to release"
+        required: false
+        default: both
+        type: choice
+        options: [both, android, ios]
+      android_track:
+        description: "Play track (production: the Promote Android to production workflow)"
+        required: false
+        default: alpha
+        type: choice
+        options: [alpha, internal]
+      dry_run:
+        description: "Build and verify against the stores; upload nothing"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+# One release at a time; a second waits rather than racing the first.
+concurrency:
+  group: store-release
+  cancel-in-progress: false
+
+jobs:
+  # Which store needs this build? The read-only `*_READ_*` keys when set, else
+  # the release identity (keyless, as in the jobs below). A store it can't ask
+  # is planned as needed and the upload's own duplicate check decides.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
+    environment: store-read
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+    outputs:
+      android_needed: ${{ steps.plan.outputs.android_needed }}
+      ios_needed: ${{ steps.plan.outputs.ios_needed }}
+      android_code: ${{ steps.plan.outputs.android_code }}
+      android_name: ${{ steps.plan.outputs.android_name }}
+      ios_build: ${{ steps.plan.outputs.ios_build }}
+      ios_marketing: ${{ steps.plan.outputs.ios_marketing }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # No shared cache in any job here: see setup-deps' `cache` input.
+      - uses: ./.github/actions/setup-deps
+        with:
+          cache: "false"
+
+      - name: Check Google Cloud and the App Store key are configured
+        id: keys
+        env:
+          CONFIGURED: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_RELEASE_SERVICE_ACCOUNT != '' && vars.GCP_PROJECT_ID != '' && vars.ASC_RELEASE_KEY_ID != '' && vars.ASC_RELEASE_ISSUER_ID != '' }}
+        run: echo "configured=$CONFIGURED" >> "$GITHUB_OUTPUT"
+
+      # Signed in only after the dependency install, as in the build jobs.
+      - id: gcp
+        if: steps.keys.outputs.configured == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
+
+      # Validates the release notes, the App Review notes and the listing too:
+      # a failure stops before any build. The App Store key exists only for
+      # this step and is deleted on exit.
+      - name: Plan
+        id: plan
+        env:
+          ASC_READ_KEY_ID: ${{ secrets.ASC_READ_KEY_ID }}
+          ASC_READ_ISSUER_ID: ${{ secrets.ASC_READ_ISSUER_ID }}
+          ASC_READ_PRIVATE_KEY: ${{ secrets.ASC_READ_PRIVATE_KEY }}
+          GOOGLE_PLAY_READ_SA_JSON: ${{ secrets.GOOGLE_PLAY_READ_SA_JSON }}
+          CONFIGURED: ${{ steps.keys.outputs.configured }}
+          RELEASE_KEY_ID: ${{ vars.ASC_RELEASE_KEY_ID }}
+          RELEASE_ISSUER_ID: ${{ vars.ASC_RELEASE_ISSUER_ID }}
+          RELEASE_SA_PATH: ${{ steps.gcp.outputs.credentials_file_path }}
+          PLATFORM: ${{ inputs.platform || 'both' }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIGURED" = "true" ]; then
+            umask 077
+            export ASC_RELEASE_PRIVATE_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+            trap 'rm -f "$ASC_RELEASE_PRIVATE_KEY_PATH"' EXIT
+            npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret asc-release-private-key --out "$ASC_RELEASE_PRIVATE_KEY_PATH"
+            export ASC_RELEASE_KEY_ID="$RELEASE_KEY_ID" ASC_RELEASE_ISSUER_ID="$RELEASE_ISSUER_ID" PLAY_RELEASE_SA_PATH="$RELEASE_SA_PATH"
+          fi
+          npm run -s store:release:plan -- --platform "$PLATFORM"
+
+  android:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.android_needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # the OIDC token Google exchanges for the release identity
+    env:
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+    steps:
+      # Until Google Cloud is set up, skip cleanly rather than fail.
+      - name: Check Google Cloud is configured
+        id: keys
+        env:
+          CONFIGURED: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_RELEASE_SERVICE_ACCOUNT != '' && vars.GCP_PROJECT_ID != '' }}
+        run: |
+          if [ "$CONFIGURED" = "true" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "### Android release skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "The GCP_* repository variables aren't set yet; nothing was built or uploaded. Release locally with \`npm run store:release:android\` (docs/runbooks/app-store-launch-setup.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.keys.outputs.configured == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # No shared cache in any job that signs: see setup-deps' `cache` input.
+      - if: steps.keys.outputs.configured == 'true'
+        uses: ./.github/actions/setup-deps
+        with:
+          cache: "false"
+
+      # JDK 21 matches Capacitor 8's Java target; jarsigner comes with it. No
+      # Gradle cache, for the same reason as no npm cache.
+      - if: steps.keys.outputs.configured == 'true'
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # Writes the offline page (out/ is gitignored) and syncs the plugin list;
+      # the shell carries no web build.
+      - name: Capacitor sync
+        if: steps.keys.outputs.configured == 'true'
+        run: ./scripts/build-mobile.sh android
+
+      # Signed in only after the dependency install. The credential file is
+      # keyless: it holds no secret, only how to exchange this job's OIDC token.
+      - id: gcp
+        if: steps.keys.outputs.configured == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
+
+      # The only step that holds the keystore, and it deletes it on exit.
+      # build.gradle WARNS (not fails) when keystore.properties is absent, which
+      # would build an unsigned bundle, so signingReport must show the release
+      # config first.
+      - name: Build the signed bundle
+        if: steps.keys.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          keys="$RUNNER_TEMP/keys"
+          mkdir -p "$keys"
+          trap 'rm -rf "$keys" android/keystore.properties' EXIT
+          for secret in android-upload-keystore android-keystore-password android-key-password; do
+            npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret "$secret" --out "$keys/$secret"
+          done
+          {
+            printf 'storeFile=%s\n' "$keys/android-upload-keystore"
+            printf 'storePassword=%s\n' "$(cat "$keys/android-keystore-password")"
+            printf 'keyAlias=%s\n' "storybloom-upload"
+            printf 'keyPassword=%s\n' "$(cat "$keys/android-key-password")"
+          } > android/keystore.properties
+          cd android
+          ./gradlew --no-daemon :app:signingReport > "$RUNNER_TEMP/signing.txt"
+          if ! grep -A1 '^Variant: release$' "$RUNNER_TEMP/signing.txt" | grep -q '^Config: release$'; then
+            echo "::error::The release variant is not signed with the upload key (signingReport shows no 'Config: release')."
+            exit 1
+          fi
+          ./gradlew --no-daemon :app:bundleRelease
+
+      - name: Verify the signature
+        if: steps.keys.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          jarsigner -verify android/app/build/outputs/bundle/release/app-release.aab | tee "$RUNNER_TEMP/jarsigner.txt"
+          grep -q '^jar verified\.' "$RUNNER_TEMP/jarsigner.txt"
+
+      # Carries no secret; helps when a console step must be redone by hand.
+      - if: steps.keys.outputs.configured == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-${{ needs.plan.outputs.android_name }}-${{ needs.plan.outputs.android_code }}
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 7
+          if-no-files-found: error
+
+      # Checks the bundle's own versionCode against build.gradle and Play
+      # (bundletool, pinned by SHA-256), then uploads unless this is a dry run.
+      # Play access is the release service account itself, impersonated: no key.
+      - name: Upload to Play
+        if: steps.keys.outputs.configured == 'true'
+        env:
+          PLAY_RELEASE_SA_PATH: ${{ steps.gcp.outputs.credentials_file_path }}
+          TRACK: ${{ inputs.android_track || 'alpha' }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm run -s store:release:android -- --track "$TRACK" --dry-run
+          else
+            npm run -s store:release:android -- --track "$TRACK"
+          fi
+
+      - name: Remove the keystore (backstop)
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys" android/keystore.properties
+
+  ios:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.ios_needed == 'true'
+    # Pinned image and Xcode: Apple sets the minimum Xcode/SDK for uploads, so
+    # moving either is a deliberate change. `xcode-27` is GitHub's preview
+    # image (Kivi's pin); check this pin first whenever the job breaks.
+    runs-on: xcode-27
+    # About 15 minutes to an archive, then up to three ~7-minute export
+    # attempts with a 5-minute App Store Connect check after each failure.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      uploaded: ${{ steps.export.outputs.uploaded }}
+    env:
+      XCODE_APP: /Applications/Xcode_27.0.app
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      ASC_RELEASE_KEY_ID: ${{ vars.ASC_RELEASE_KEY_ID }}
+      ASC_RELEASE_ISSUER_ID: ${{ vars.ASC_RELEASE_ISSUER_ID }}
+    steps:
+      - name: Check Google Cloud and the App Store key are configured
+        id: keys
+        env:
+          CONFIGURED: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_RELEASE_SERVICE_ACCOUNT != '' && vars.GCP_PROJECT_ID != '' && vars.ASC_RELEASE_KEY_ID != '' && vars.ASC_RELEASE_ISSUER_ID != '' }}
+        run: |
+          if [ "$CONFIGURED" = "true" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "### iOS release skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "The GCP_* or ASC_RELEASE_* repository variables aren't set yet; nothing was built or uploaded. Release locally (docs/runbooks/app-store-launch-setup.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Fail loudly rather than fall back to whichever Xcode is the default.
+      - name: Select Xcode
+        if: steps.keys.outputs.configured == 'true'
+        run: |
+          if [ ! -d "$XCODE_APP" ]; then
+            echo "::error::$XCODE_APP is not on this runner image. Update the pin in release_native.yml (see the runner image's Xcode table)."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - if: steps.keys.outputs.configured == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - if: steps.keys.outputs.configured == 'true'
+        uses: ./.github/actions/setup-deps
+        with:
+          cache: "false"
+
+      # `cap sync` rewrites CapApp-SPM/Package.swift from the installed plugins.
+      # It must come out identical to the committed one: a difference means a
+      # plugin was added, removed or upgraded in package.json without running
+      # `npx cap sync ios` and committing the result (and its Package.resolved).
+      - name: Capacitor sync
+        if: steps.keys.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          ./scripts/build-mobile.sh ios
+          if ! git diff --exit-code -- ios/App/CapApp-SPM/Package.swift; then
+            echo "::error::npx cap sync ios changed ios/App/CapApp-SPM/Package.swift. Run 'npx cap sync ios' on a Mac, build once in Xcode, and commit Package.swift and Package.resolved."
+            exit 1
+          fi
+
+      - id: gcp
+        if: steps.keys.outputs.configured == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
+
+      - name: Fetch the App Store Connect key
+        if: steps.keys.outputs.configured == 'true'
+        run: npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret asc-release-private-key --out "$RUNNER_TEMP/AuthKey.p8"
+
+      # Each archive on a fresh runner makes Xcode mint a new "Created via API"
+      # development certificate, and Apple caps them (Kivi hit the cap after
+      # ten runs). Revoke the ones earlier runs left (over two hours old, so a
+      # build another API-key tool is signing now keeps its own); distribution
+      # signing is unaffected. The Apple team is shared with Kivi, so this also
+      # cleans up after Kivi's CI, which is the same kind of certificate.
+      - name: Revoke CI development certificates
+        if: steps.keys.outputs.configured == 'true'
+        env:
+          ASC_RELEASE_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+        run: npm run -s store:release:ios-prune-dev-certs
+
+      # Cloud-managed signing: Xcode fetches the certificate and profile with
+      # the API key. No .p12 or profile anywhere. The committed Package.resolved
+      # is the lock: with automatic resolution off, a lock that doesn't match
+      # Package.swift fails here instead of pulling new package versions.
+      # Runs on a dry run too, so a dry run can still create or renew signing
+      # assets in the developer account.
+      - name: Archive
+        if: steps.keys.outputs.configured == 'true'
+        working-directory: ios/App
+        run: |
+          set -euo pipefail
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -disableAutomaticPackageResolution \
+            -allowProvisioningUpdates -quiet \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_RELEASE_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_RELEASE_ISSUER_ID" \
+            archive
+
+      - name: Verify the archive's versions
+        if: steps.keys.outputs.configured == 'true'
+        env:
+          WANT_VERSION: ${{ needs.plan.outputs.ios_marketing }}
+          WANT_BUILD: ${{ needs.plan.outputs.ios_build }}
+        run: |
+          set -euo pipefail
+          plist="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app/Info.plist"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+          echo "$plist: $version ($build)"
+          if [ "$version" != "$WANT_VERSION" ] || [ "$build" != "$WANT_BUILD" ]; then
+            echo "::error::$plist is $version ($build); the plan expected $WANT_VERSION ($WANT_BUILD)."
+            exit 1
+          fi
+
+      # Signs for distribution and uploads straight to App Store Connect.
+      # Info.plist answers export compliance (ITSAppUsesNonExemptEncryption).
+      # Apple's side times out now and then ("exportArchive The request timed
+      # out"), so a failed attempt is retried, up to three in all. An upload
+      # whose reply was lost may still have landed, and Apple refuses the same
+      # build twice, so before each retry the job asks App Store Connect
+      # whether the build is listed, and stops there if it is.
+      - name: Export and upload
+        id: export
+        if: steps.keys.outputs.configured == 'true' && inputs.dry_run != true
+        env:
+          ASC_RELEASE_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          VERSION: ${{ needs.plan.outputs.ios_marketing }}
+          BUILD: ${{ needs.plan.outputs.ios_build }}
+        run: |
+          set -euo pipefail
+          attempts=3
+          for attempt in $(seq 1 "$attempts"); do
+            rm -rf "$RUNNER_TEMP/export"
+            if xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+              -exportOptionsPlist ios/App/ExportOptions.plist \
+              -exportPath "$RUNNER_TEMP/export" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+              -authenticationKeyID "$ASC_RELEASE_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_RELEASE_ISSUER_ID"; then
+              echo "uploaded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::warning::Export and upload attempt $attempt of $attempts failed; asking App Store Connect whether $VERSION ($BUILD) landed anyway."
+            listed=0
+            npm run -s store:release:ios-listed -- --version "$VERSION" --build "$BUILD" --wait-minutes 5 || listed=$?
+            if [ "$listed" -eq 0 ]; then
+              echo "uploaded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::$VERSION ($BUILD) didn't reach App Store Connect after $attempts export attempts. Re-run this job, or upload by hand from Xcode (Product → Archive → Distribute)."
+          exit 1
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+  # Waiting for Apple's processing (5–30 min) happens on Linux: macOS minutes
+  # cost more against the Actions budget on a private repo.
+  testflight:
+    needs: [plan, ios]
+    if: github.ref == 'refs/heads/main' && needs.ios.outputs.uploaded == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-deps
+        with:
+          cache: "false"
+
+      - id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
+
+      # The demo account's sign-in name is a secret only so the public run log
+      # masks it; it isn't a key. Unset, the review notes are skipped with a
+      # warning and the release goes on.
+      - name: Wait for processing and set "What to Test"
+        env:
+          ASC_RELEASE_KEY_ID: ${{ vars.ASC_RELEASE_KEY_ID }}
+          ASC_RELEASE_ISSUER_ID: ${{ vars.ASC_RELEASE_ISSUER_ID }}
+          ASC_RELEASE_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          APP_REVIEW_DEMO_ACCOUNT: ${{ secrets.APP_REVIEW_DEMO_ACCOUNT }}
+          VERSION: ${{ needs.plan.outputs.ios_marketing }}
+          BUILD: ${{ needs.plan.outputs.ios_build }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$ASC_RELEASE_PRIVATE_KEY_PATH"' EXIT
+          npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret asc-release-private-key --out "$ASC_RELEASE_PRIVATE_KEY_PATH"
+          npm run -s store:release:ios -- --version "$VERSION" --build "$BUILD"
+
+  # The App Review notes changed without a new build (a resubmission after
+  # Apple asked for more information): write them to the editable App Store
+  # version. With a new build, `testflight` writes them instead. On a push it
+  # writes only when the push touched store-assets/app-review/, so an
+  # unrelated merge (an Android bump, lib/brand.ts) never overwrites notes
+  # edited by hand in App Store Connect; a manual run always writes.
+  review-notes:
+    needs: plan
+    if: >-
+      github.ref == 'refs/heads/main' && needs.plan.outputs.ios_needed != 'true' &&
+      inputs.dry_run != true && (inputs.platform || 'both') != 'android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+    steps:
+      # A failed compare (e.g. a force-push dropped `before`) counts as
+      # changed: writing the repo's notes is the job's normal behaviour.
+      - name: Did this push change the App Review notes?
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          if [ "$EVENT" != "push" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename'); then
+            echo "::warning::Couldn't compare $BEFORE...$AFTER; writing the App Review notes anyway."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$files" | grep -q '^store-assets/app-review/'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "App Review notes unchanged in this push; leaving App Store Connect alone."
+          fi
+
+      - name: Check Google Cloud and the App Store key are configured
+        id: keys
+        if: steps.notes.outputs.changed == 'true'
+        env:
+          CONFIGURED: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_RELEASE_SERVICE_ACCOUNT != '' && vars.GCP_PROJECT_ID != '' && vars.ASC_RELEASE_KEY_ID != '' && vars.ASC_RELEASE_ISSUER_ID != '' }}
+        run: |
+          if [ "$CONFIGURED" = "true" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "### App Review notes not written" >> "$GITHUB_STEP_SUMMARY"
+            echo "The GCP_* or ASC_RELEASE_* repository variables aren't set yet. Write them locally with \`npm run store:review -- --apply\` (docs/runbooks/app-store-launch-setup.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.keys.outputs.configured == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - if: steps.keys.outputs.configured == 'true'
+        uses: ./.github/actions/setup-deps
+        with:
+          cache: "false"
+
+      - id: gcp
+        if: steps.keys.outputs.configured == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
+
+      # `store:review --apply` refuses without the demo account (it would blank
+      # the field App Review signs in with), so this fails loudly when it's unset.
+      - name: Write the App Review notes
+        if: steps.keys.outputs.configured == 'true'
+        env:
+          ASC_RELEASE_KEY_ID: ${{ vars.ASC_RELEASE_KEY_ID }}
+          ASC_RELEASE_ISSUER_ID: ${{ vars.ASC_RELEASE_ISSUER_ID }}
+          ASC_RELEASE_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          APP_REVIEW_DEMO_ACCOUNT: ${{ secrets.APP_REVIEW_DEMO_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$ASC_RELEASE_PRIVATE_KEY_PATH"' EXIT
+          npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret asc-release-private-key --out "$ASC_RELEASE_PRIVATE_KEY_PATH"
+          npm run -s store:review -- --apply
+
+  # The store listing (store-assets/listing/, name and subtitle from
+  # lib/brand.ts). Play's listing is app-wide, so it is written on every run,
+  # after `android`: two Play edits must not race. A new iOS version gets the
+  # App Store listing from `testflight`; without one, this writes it to the
+  # editable App Store version. Each store is read first and only what differs
+  # is written, so an unchanged listing writes nothing.
+  listing:
+    needs: [plan, android]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
+      (needs.android.result == 'success' || needs.android.result == 'skipped') &&
+      inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+    steps:
+      - name: Choose the stores
+        id: stores
+        env:
+          CONFIGURED: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_RELEASE_SERVICE_ACCOUNT != '' && vars.GCP_PROJECT_ID != '' && vars.ASC_RELEASE_KEY_ID != '' && vars.ASC_RELEASE_ISSUER_ID != '' }}
+          PLATFORM: ${{ inputs.platform || 'both' }}
+          IOS_NEEDED: ${{ needs.plan.outputs.ios_needed }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIGURED" != "true" ]; then
+            echo "platform=none" >> "$GITHUB_OUTPUT"
+            echo "### Store listing not written" >> "$GITHUB_STEP_SUMMARY"
+            echo "The GCP_* or ASC_RELEASE_* repository variables aren't set yet. Write it locally with \`npm run store:listing -- --apply\` (docs/runbooks/app-store-launch-setup.md)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          android=false
+          ios=false
+          if [ "$PLATFORM" != "ios" ]; then android=true; fi
+          if [ "$PLATFORM" != "android" ] && [ "$IOS_NEEDED" != "true" ]; then ios=true; fi
+          if [ "$android" = "true" ] && [ "$ios" = "true" ]; then platform=both
+          elif [ "$android" = "true" ]; then platform=android
+          elif [ "$ios" = "true" ]; then platform=ios
+          else platform=none
+          fi
+          echo "platform=$platform" >> "$GITHUB_OUTPUT"
+
+      - if: steps.stores.outputs.platform != 'none'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - if: steps.stores.outputs.platform != 'none'
+        uses: ./.github/actions/setup-deps
+        with:
+          cache: "false"
+
+      - id: gcp
+        if: steps.stores.outputs.platform != 'none'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SERVICE_ACCOUNT }}
+
+      # Play access is the release service account itself, impersonated: no key.
+      - name: Write the store listing
+        if: steps.stores.outputs.platform != 'none'
+        env:
+          ASC_RELEASE_KEY_ID: ${{ vars.ASC_RELEASE_KEY_ID }}
+          ASC_RELEASE_ISSUER_ID: ${{ vars.ASC_RELEASE_ISSUER_ID }}
+          ASC_RELEASE_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          PLAY_RELEASE_SA_PATH: ${{ steps.gcp.outputs.credentials_file_path }}
+          PLATFORM: ${{ steps.stores.outputs.platform }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$ASC_RELEASE_PRIVATE_KEY_PATH"' EXIT
+          npm run -s store:release:secret -- --project "$GCP_PROJECT" --secret asc-release-private-key --out "$ASC_RELEASE_PRIVATE_KEY_PATH"
+          npm run -s store:listing -- --apply --platform "$PLATFORM"
+
+  report:
+    needs: [plan, android, ios, testflight, review-notes, listing]
+    if: failure() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const needs = JSON.parse(process.env.RESULTS);
+            const plan = needs.plan.outputs ?? {};
+            const failed = Object.entries(needs).filter(([, j]) => j.result === 'failure').map(([name]) => `\`${name}\``);
+            const title = 'Store release failed';
+            const body = [
+              `Releasing the native apps at \`${context.sha.slice(0, 7)}\` stopped in ${failed.join(', ') || 'a job'}.`,
+              '',
+              `- Android ${plan.android_name ?? '?'} (${plan.android_code ?? '?'})`,
+              `- iOS ${plan.ios_marketing ?? '?'} (${plan.ios_build ?? '?'})`,
+              '',
+              'The run log names the failing step. Re-running is safe: `plan` re-checks the',
+              'stores, and an upload that already landed is skipped. A Play failure leaves no',
+              'half-done edit behind. Runbook: docs/runbooks/app-store-launch-setup.md.',
+              '',
+              `[Workflow run](${context.payload.repository.html_url}/actions/runs/${context.runId})`,
+            ].join('\n');
+            // Re-runs of a flaky release would otherwise open one issue each:
+            // add to the open one instead.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = open.find((i) => !i.pull_request && i.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+            }

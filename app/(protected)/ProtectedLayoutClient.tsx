@@ -7,6 +7,7 @@ import { Header } from '@/components/layout/Header'
 import { createClient } from '@/lib/supabase/client'
 import { exitFullscreen } from '@/lib/fullscreen'
 import { NativeShellProvider } from '@/components/native/NativeShellProvider'
+import { BillingProvider } from '@/components/billing/BillingProvider'
 
 const SELECTED_CHILD_KEY = 'storybloom-selected-child'
 
@@ -224,22 +225,25 @@ export default function ProtectedLayoutClient({ user, initialChildren, children:
           {/* Native-only lock-down (no-op on web): hides splash/status bar,
               guards the Android back button, locks orientation during games. */}
           <NativeShellProvider immersive={immersive} />
-          <div className="min-h-screen flex flex-col">
-            {!immersive && (
-              <Header
-                user={user}
-                /* `children` here is the list of child PROFILES, not React
-                   children. Renaming HeaderProps is a separate cleanup. */
-                // eslint-disable-next-line react/no-children-prop
-                children={childrenList}
-                selectedChild={selectedChild}
-                onSelectChild={selectChild}
-              />
-            )}
-            <main className="flex-1">
-              {pageChildren}
-            </main>
-          </div>
+          {/* Access summary, RevenueCat, and the one paywall sheet. */}
+          <BillingProvider userId={user.id}>
+            <div className="min-h-screen flex flex-col">
+              {!immersive && (
+                <Header
+                  user={user}
+                  /* `children` here is the list of child PROFILES, not React
+                     children. Renaming HeaderProps is a separate cleanup. */
+                  // eslint-disable-next-line react/no-children-prop
+                  children={childrenList}
+                  selectedChild={selectedChild}
+                  onSelectChild={selectChild}
+                />
+              )}
+              <main className="flex-1">
+                {pageChildren}
+              </main>
+            </div>
+          </BillingProvider>
         </ImmersiveContext.Provider>
       </ChildContext.Provider>
     </AuthContext.Provider>

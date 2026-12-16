@@ -15,6 +15,7 @@ import type {
   SentenceWordResult,
 } from '@/lib/types'
 import { SENTENCE_ACCURACY_THRESHOLD } from '@/lib/types'
+import { billingFetch } from '@/lib/billing/billingFetch'
 
 interface UseSentenceShenanigansOptions {
   childId: string
@@ -334,7 +335,7 @@ export function useSentenceShenanigans(
       setError(null)
 
       try {
-        const response = await fetch('/api/sentence-shenanigans/sessions', {
+        const response = await billingFetch('/api/sentence-shenanigans/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ childId, materialId }),

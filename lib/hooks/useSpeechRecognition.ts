@@ -4,6 +4,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import type { SpeechRecognitionStatus } from '@/lib/types'
 import { useAudioRecorder } from '@/lib/hooks/useAudioRecorder'
 import { isFireOSDevice } from '@/lib/utils/platform'
+import { billingFetch } from '@/lib/billing/billingFetch'
 
 /**
  * How long to wait for `onstart` before treating an attempt as a miss, when the
@@ -650,7 +651,7 @@ function useRecorderSpeechRecognition(
       const ext = blob.type.includes('mp4') ? 'mp4' : 'webm'
       form.append('audio', blob, `speech.${ext}`)
 
-      const res = await fetch('/api/speech/transcribe', {
+      const res = await billingFetch('/api/speech/transcribe', {
         method: 'POST',
         body: form,
       })

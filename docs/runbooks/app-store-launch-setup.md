@@ -109,9 +109,11 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
    - Before submitting, fill in every `[BRACKETED]` placeholder in `lib/legal.ts` (legal entity, contact email, mailing address, effective date, governing law) and get the privacy policy and terms reviewed. The pages show a "Draft" banner until the placeholders are filled.
    - Answer the data types as listed in the spec's [Store compliance](../proposals/app-store-launch-and-subscriptions.md#store-compliance-blockers) table.
 5. Xcode, one time, committed in a PR:
-   - Open `ios/App/App.xcworkspace` → target App → Signing & Capabilities → **Automatically manage signing**, Team = the shared team.
-   - This writes `DEVELOPMENT_TEAM` into `project.pbxproj`; CI's cloud-managed signing needs it.
-   - Also check that `ITSAppUsesNonExemptEncryption` = `NO` is in `Info.plist` (the Phase 4 PR adds it).
+   - Open `ios/App/App.xcodeproj` (the app uses Swift Package Manager, so there's no `.xcworkspace`) → target App → Signing & Capabilities → **Automatically manage signing**, Team = the shared team.
+   - This writes `DEVELOPMENT_TEAM` into `project.pbxproj`; CI's cloud-managed signing needs it. It should match `teamID` in `ios/App/ExportOptions.plist`.
+   - Merging a `project.pbxproj` change starts `release_native.yml`. Before step 6 its build jobs skip cleanly. After step 6 that merge is a real release, so merge this one before step 6.
+   - Check that `ITSAppUsesNonExemptEncryption` = `NO` is in `Info.plist` (the Phase 4 PR added it).
+7. Copy the app's **Apple ID** (App Store Connect → App Information → General) into `APP_STORE_ID` in `lib/billing/storeLinks.ts`, in a small PR. Until then the web paywall tells parents to search the App Store for StoryBloom instead of linking to it.
 6. Sandbox testers (Users and Access → Sandbox): the existing Kivi testers work for StoryBloom too. Their storefront must be **United States**.
 
 ### Google Play
@@ -237,7 +239,7 @@ keytool -genkeypair -v -keystore ~/.storybloom/keys/storybloom-upload.jks \
   -alias storybloom-upload -keyalg RSA -keysize 4096 -validity 10000
 ```
 
-Pick strong passwords. Write `android/keystore.properties` (it's git-ignored; check with `git check-ignore android/keystore.properties` before saving):
+Pick strong passwords **without a backslash (`\`)**: Java's `Properties` format treats `\` as an escape, so Gradle would read a different password from the one `keytool` stored, and signing fails with an unhelpful error. Any other character is fine. Write `android/keystore.properties` (it's git-ignored; check with `git check-ignore android/keystore.properties` before saving):
 
 ```properties
 storeFile=/Users/sarahdorich/.storybloom/keys/storybloom-upload.jks
@@ -327,6 +329,10 @@ gh variable set GCP_PLAY_PRODUCTION_SERVICE_ACCOUNT            --body "storybloo
 for v in ASC_KEY_ID ASC_ISSUER_ID ASC_RELEASE_KEY_ID ASC_RELEASE_ISSUER_ID REVENUECAT_PROJECT_ID; do
   gh variable set "$v" --body "$(grep "^$v=" .env.local | cut -d= -f2- | tr -d '"')"
 done
+
+# The demo account's sign-in name (step 9). A secret, not a variable, so the
+# public Actions logs mask it. Never the password.
+gh secret set APP_REVIEW_DEMO_ACCOUNT --body "$(grep '^APP_REVIEW_DEMO_ACCOUNT=' .env.local | cut -d= -f2- | tr -d '"')"
 ```
 
 On a public repo, workflows triggered from **forks** never receive secrets. That's why `store-read` has no branch rule and is still safe. Only branches pushed to this repo get the read keys. (`ci.yml` doesn't run the store-catalog job for fork PRs at all.)
@@ -337,7 +343,8 @@ On a public repo, workflows triggered from **forks** never receive secrets. That
 |-------|------|---------|
 | Environment `store-read`, secrets | `ASC_READ_KEY_ID`, `ASC_READ_ISSUER_ID`, `ASC_READ_PRIVATE_KEY`, `GOOGLE_PLAY_READ_SA_JSON`, `REVENUECAT_READ_API_KEY`, `REVENUECAT_PROJECT_ID` | `ci.yml` store-catalog plan, `store_catalog_drift.yml` |
 | Repository variables | `GCP_PROJECT_ID`, `GCP_CATALOG_WORKLOAD_IDENTITY_PROVIDER`, `GCP_CATALOG_SERVICE_ACCOUNT`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `REVENUECAT_PROJECT_ID` | `sync_store_catalog.yml` |
-| Repository variables (Phase 4) | `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_RELEASE_SERVICE_ACCOUNT`, `GCP_PLAY_PRODUCTION_*`, `ASC_RELEASE_KEY_ID`, `ASC_RELEASE_ISSUER_ID` | `release_native.yml`, `promote_play_production.yml` (not in the repo yet) |
+| Repository variables (Phase 4) | `GCP_PROJECT_ID`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_RELEASE_SERVICE_ACCOUNT`, `GCP_PLAY_PRODUCTION_*`, `ASC_RELEASE_KEY_ID`, `ASC_RELEASE_ISSUER_ID` | `release_native.yml` (its build jobs skip until these exist), `promote_play_production.yml` |
+| Repository secret (Phase 4) | `APP_REVIEW_DEMO_ACCOUNT` | `release_native.yml` `testflight` and `review-notes`. Without it they skip the App Review sign-in details with a warning. |
 
 **Before the drift check can open its "Store catalog drift" issue**, check that Settings → Actions → General → Workflow permissions allows issues to be created (the workflow requests `issues: write`).
 
@@ -347,10 +354,10 @@ On a public repo, workflows triggered from **forks** never receive secrets. That
 
 **Unblocks:** creating Play subscriptions (Google refuses until a bundle containing the billing library exists) and API uploads.
 
-The Play Developer API can't upload a brand-new app's first bundle, and the bundle has to include the RevenueCat plugin. Do this after the spec's Phase 4 PR (which adds `@revenuecat/purchases-capacitor`) is merged:
+The Play Developer API can't upload a brand-new app's first bundle, and the bundle has to include the RevenueCat plugin. Do this after the spec's Phase 4 PR (which adds `@revenuecat/purchases-capacitor`) is merged. It needs `android/keystore.properties` from step 5.3:
 
 ```bash
-npm ci && npx cap sync android
+npm ci && ./scripts/build-mobile.sh android   # writes the git-ignored offline page, then cap sync
 cd android && ./gradlew :app:signingReport | grep -A3 "Variant: release"   # must show Config: release
 ./gradlew :app:bundleRelease && cd ..
 ```
@@ -404,9 +411,14 @@ Delete the Vercel token when you're done.
 - [ ] Create a fresh StoryBloom account, e.g. `appreview+storybloom@<your domain>`, with one child profile.
   - **Don't comp it.** The reviewer must see the free stories, then the paywall, then the sandbox purchase.
   - Keep the password in your password manager and type it into App Store Connect (App Review Information) and Play (App access) by hand. **Never commit it.** The repo is public.
-  - Put its sign-in name in `.env.local` as `APP_REVIEW_DEMO_ACCOUNT=…` (and, for CI in Phase 4, as a repository variable). `npm run store:review` writes it, with `store-assets/app-review/notes.txt`, to App Store Connect, and refuses `--apply` without it.
-- [ ] Before each submission, reset its free stories with `npx tsx scripts/reset-demo-account.ts` (spec Phase 4).
-- [ ] Subscription review screenshot: one paywall screenshot at an App Store size (e.g. 1290 × 2796), saved in `store-assets/review/`. Set `reviewScreenshot` on both products in `lib/billing/store-catalog.ts` (it's `null` until the paywall exists; the plan lists it as manual until then). The sync uploads it.
+  - Put its sign-in name in `.env.local` as `APP_REVIEW_DEMO_ACCOUNT=…`, and in GitHub as a **secret** with the same name (step 6). `npm run store:review` writes it, with `store-assets/app-review/notes.txt`, to App Store Connect, and refuses `--apply` without it.
+- [ ] Before each submission, reset its free stories. It's a dry run until you add `--apply`, and it asks you to type the database host first:
+  ```bash
+  npm run billing:reset-demo -- --env-file <prod env file> --email <demo account email>
+  npm run billing:reset-demo -- --env-file <prod env file> --email <demo account email> --apply
+  ```
+  It deletes only that account's `usage_events` (stories, comps and subscriptions are kept). It warns if the account has an active comp or subscription, because the reviewer would never see the paywall.
+- [ ] Subscription review screenshot: one paywall screenshot at an App Store size (e.g. 1290 × 2796), saved in `store-assets/review/`. Take it from a TestFlight build (step 10.4): with `BILLING_ENFORCEMENT=shadow` the paywall shows in the app only, and the grown-up step shows the store prices. Set `reviewScreenshot` on both products in `lib/billing/store-catalog.ts` (still `null`; the plan lists it as manual until then). The sync uploads it.
 - [ ] Re-read the draft copy against the built app: `store-assets/listing/en-US/*.txt` (the store listing) and `store-assets/app-review/notes.txt` (the reviewer notes). Both were written in Phase 3, before the paywall existed. `npm run store:listing` and `npm run store:review` (no `--apply`) validate them and show what would change.
 - [ ] App screenshots are manual for both stores (iPhone 6.9", iPad 13", Play phone and tablet). Kivi's `docs/APP_STORE_SCREENSHOTS_GUIDE.md` covers capture and framing.
 
@@ -415,7 +427,7 @@ Delete the Vercel token when you're done.
 ## 10. First runs, in order
 
 1. [ ] **Catalog dry run, locally**: `npm run store:sync` (read-only; `.env.local` needs the step 4–5 keys). Expect `change` steps to create the group, products, prices, base plans, entitlement, offering and packages; `manual` for the review screenshots and anything missing in steps 2–3; no `blocker`s. (Against empty fixture consoles, the draft catalog plans 32 changes, 0 blockers and 2 manual steps.)
-2. [ ] **First catalog apply via PR.** The catalog itself merged in Phase 3, before the keys existed, so its merge skipped. To get a real plan, open a small PR that touches a catalog file, after step 6. The Phase 4 review screenshot (step 9) is the natural one; a comment edit in `lib/billing/store-catalog.ts` also works. Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies exactly that plan. Then run `npm run store:sync` again; it should be clean.
+2. [ ] **First catalog apply via PR.** The catalog itself merged in Phase 3, before the keys existed, so its merge skipped. To get a real plan, open a small PR that touches a catalog file, after step 6: a comment edit in `lib/billing/store-catalog.ts` is enough. (The review screenshot from step 9 can't be this PR: the paywall only shows prices once this apply has created the products. It goes in a later catalog PR.) Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies exactly that plan. Then run `npm run store:sync` again; it should be clean.
    - Break-glass alternative: Actions → *Sync Store Catalog* → Run workflow with `without_pr_plan` ticked, after reading the plan from step 10.1. It skips the PR-comment comparison, so use it deliberately.
 3. [ ] **Release rehearsal**: Actions → *Release Native Apps* → Run workflow → `dry_run` ticked. Both platforms build and check against the stores; nothing uploads.
 4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing.
@@ -441,7 +453,7 @@ Delete the Vercel token when you're done.
 4. [ ] After Apple approves:
    - Release the version.
    - Merge the PR that flips both products to `for_sale`.
-   - **Set `BILLING_ENFORCEMENT=on`** and redeploy.
+   - **Set `BILLING_ENFORCEMENT=on`** and redeploy, **the same day you release.** Under `shadow` the app already shows the paywall (so testers and App Review see it), but the server lets everyone through. A released app left on `shadow` shows real families a paywall that doesn't actually block anything.
    - From this moment the web app paywalls too, and sends people to the app to subscribe.
 5. [ ] Check your family's comps are still there (they were added after the Phase 3 deploy): `npx tsx scripts/comp-account.ts --env-file <prod env file> --list`. Comp anyone else who should never see the paywall the same way ([above](#after-the-phase-3-deploy-no-store-setup-needed)).
 6. [ ] Watch for the first week:

@@ -7,6 +7,7 @@ import type {
   ScavengerVerifyResult,
   ScavengerHuntStats,
 } from '@/lib/types'
+import { billingFetch } from '@/lib/billing/billingFetch'
 
 interface UseScavengerHuntOptions {
   childId: string
@@ -76,7 +77,7 @@ export function useScavengerHunt({
       setIsLoading(true)
       setError(null)
       try {
-        const res = await fetch('/api/scavenger-hunt/sessions', {
+        const res = await billingFetch('/api/scavenger-hunt/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ childId, locationSet }),
@@ -111,7 +112,7 @@ export function useScavengerHunt({
         formData.append('photo', file)
         formData.append('promptId', currentPrompt.id)
 
-        const res = await fetch(
+        const res = await billingFetch(
           `/api/scavenger-hunt/sessions/${sessionId}/verify`,
           { method: 'POST', body: formData }
         )

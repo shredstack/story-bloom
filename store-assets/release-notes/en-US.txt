@@ -1,0 +1,1 @@
+The first StoryBloom test build. It adds StoryBloom Premium: three free stories to start, then a monthly or yearly subscription for new stories and every reading game. Please try subscribing (sandbox purchases are free), Restore purchases on a second device, and signing out and back in as someone else.

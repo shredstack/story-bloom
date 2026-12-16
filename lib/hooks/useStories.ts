@@ -12,6 +12,7 @@ import {
 } from '@/lib/stories/generationStatus'
 import { waitForGeneratedStory, type RecoveryDeps } from '@/lib/stories/recovery'
 import type { Story, Illustration } from '@/lib/types'
+import { billingFetch } from '@/lib/billing/billingFetch'
 
 export function useStories(childId: string | undefined) {
   const [stories, setStories] = useState<Story[]>([])
@@ -220,7 +221,7 @@ export function useGenerateStory() {
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), GENERATION_TIMEOUT_MS)
       try {
-        const response = await fetch('/api/generate-story', {
+        const response = await billingFetch('/api/generate-story', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
