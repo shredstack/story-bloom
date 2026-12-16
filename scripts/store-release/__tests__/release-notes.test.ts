@@ -15,6 +15,11 @@ describe("releaseNotesProblems", () => {
     expect(releaseNotesProblems("  \n")).toEqual(["is empty"]);
     expect(releaseNotesProblems("a".repeat(501))[0]).toMatch(/501 characters/);
     expect(releaseNotesProblems("Kivi got faster")[0]).toMatch(/Kivi/);
+    // Any build can be promoted to production with its notes: no tester talk.
+    for (const tester of ["Sandbox purchases are free.", "The first test build.", "Thanks, testers!", "Try it in TestFlight", "Our beta"]) {
+      expect(releaseNotesProblems(tester)[0]).toMatch(/production users/);
+    }
+    expect(releaseNotesProblems("Stories now load faster, and tests of your reading are easier.")).toEqual([]);
   });
   it("counts an emoji once, as Play does", () => {
     expect(releaseNotesProblems(`${"a".repeat(499)}💪`)).toEqual([]);

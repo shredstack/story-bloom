@@ -11,13 +11,19 @@ Every account gets 3 free stories. StoryBloom Premium, an optional auto-renewing
 Sign in with the demo account in the Sign-In Information section. It has one child profile and its free stories unused.
 - Create a story: choose the child, pick a theme, and wait 30 to 90 seconds while the story is written and illustrated.
 - After the free stories are used, creating another opens the paywall (behind the parental gate). Locked games show "Ask a grown-up" and open the same paywall. Sandbox purchases work with any sandbox account.
-- To see the paywall without using the free stories: parent area → Subscription → See Premium. That page also has Restore Purchases and, after a purchase, Manage subscription.
-- Games: Games in the top menu. Parent area: behind the parental gate.
-- Delete the account: parent area → Account → Delete account. It asks for the account password and permanently deletes the account and all its data.
+- To see the paywall without using the free stories: Parents (top menu) → Subscription → See StoryBloom Premium. That page also has Restore Purchases and, after a purchase, Manage subscription.
+- Games: Games in the top menu. Parent area: Parents in the top menu, behind the parental gate.
+- Delete the account: Parents → Account & Privacy → Delete account. It asks for the account password and permanently deletes the account and all its data.
 
 4. EXTERNAL SERVICES
 Supabase (sign-in, database, storage); RevenueCat (In-App Purchase); Anthropic Claude (story text, game feedback); OpenAI (story illustrations, pet pictures, speech); Replicate (worksheet text recognition); Vercel (hosting).
-The app loads its screens from our server (story-bloom.shredstack.net). The native shell adds In-App Purchase, the microphone for read-aloud practice and the camera for scavenger hunts and worksheets.
+The app loads its screens from our server (story-bloom.shredstack.net). The native app adds what the website can't do:
+- In-App Purchase with Restore Purchases.
+- The camera for Scavenger Hunt photos and worksheet scanning.
+- The microphone for read-aloud practice (Word Quest).
+- Haptic feedback on game buttons, and optionally as a child reads from line to line.
+- An immersive kid mode in games: the status bar hides and the screen orientation locks, so a tilt or a stray swipe doesn't interrupt a child.
+- A built-in offline screen when there is no connection.
 
 5. REGIONS AND CONTENT
 Offered in the United States only. Each story is written for the child's age and reading level from the parent's profile settings. No medical, financial or gambling services and no licensed third-party content.

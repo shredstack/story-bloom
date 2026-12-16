@@ -430,7 +430,8 @@ Delete the Vercel token when you're done.
 2. [ ] **First catalog apply via PR.** The catalog itself merged in Phase 3, before the keys existed, so its merge skipped. To get a real plan, open a small PR that touches a catalog file, after step 6: a comment edit in `lib/billing/store-catalog.ts` is enough. (The review screenshot from step 9 can't be this PR: the paywall only shows prices once this apply has created the products. It goes in a later catalog PR.) Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies exactly that plan. Then run `npm run store:sync` again; it should be clean.
    - Break-glass alternative: Actions → *Sync Store Catalog* → Run workflow with `without_pr_plan` ticked, after reading the plan from step 10.1. It skips the PR-comment comparison, so use it deliberately.
 3. [ ] **Release rehearsal**: Actions → *Release Native Apps* → Run workflow → `dry_run` ticked. Both platforms build and check against the stores; nothing uploads.
-4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing.
+4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing. (Phase 5 already bumped to **1.0 (2)** with public launch notes. That's the launch build.)
+   - **Write the notes for families, not testers.** Play's production promotion copies the closed-testing build's notes to every user. The validator refuses "sandbox", "test build", "TestFlight", "tester(s)" and "beta", and the promotion refuses a build whose notes contain them (so 1.0 (1), if it was uploaded, can't be promoted).
 5. [ ] **Sandbox test matrix** (spec [Testing](../proposals/app-store-launch-and-subscriptions.md#testing)) on an iPad and an Android tablet:
    - Buy, upgrade, cancel, expire, restore
    - Sign out and sign in as another account
@@ -442,24 +443,40 @@ Delete the Vercel token when you're done.
 
 ## 11. Submission and launch day
 
-1. [ ] App Store Connect → **App Review**. The draft submission (staged by CI's `store:review-items`) must list the **app version and both subscriptions together**; Apple rejects first subscriptions submitted without a version (2.1(b)). Review notes are synced from `store-assets/app-review/notes.txt`. Check they include:
+**Gate each half with the preflight.** It's read-only and exits 1 on anything blocking:
+```bash
+npm run launch:check -- --stage submit  --env-file <prod env file> --demo-email <demo account email>
+npm run launch:check -- --stage release --env-file <prod env file>
+```
+`submit` checks the legal placeholders in `lib/legal.ts`, the review screenshot, notes and listing, that the Phase 5 migration reached production, that the webhook has written at least one row, and that the demo account isn't comped and has its free stories. `release` adds both products `for_sale`, `APP_STORE_ID`, and a week of shadow data. Without `--env-file` it checks the repo only.
+
+**Before `on`, read the numbers:**
+```bash
+npm run billing:report -- --env-file <prod env file> --days 7
+```
+It shows the cost per saved story against the spec's $0.06, how many accounts *would* have been blocked and why, and stories per account (is 60/month right?). If the cost is far off, revisit [the spec's cost table](../proposals/app-store-launch-and-subscriptions.md#cost-per-user) before prices lock (they can still change while products are `draft`).
+
+1. [ ] `launch:check --stage submit` passes.
+2. [ ] App Store Connect → **App Review**. The draft submission (staged by CI's `store:review-items`) must list the **app version and both subscriptions together**; Apple rejects first subscriptions submitted without a version (2.1(b)). Review notes are synced from `store-assets/app-review/notes.txt`. Check they include:
    - The demo account (password entered by hand)
    - Where the paywall is
    - That it shows price, period, Restore, and Terms/Privacy
    - That story generation takes 30–90 seconds
    - The native features list (Guideline 4.2)
-2. [ ] Press **Submit for Review**.
-3. [ ] Play: products go live once the base plans are active and the app is published. Promote with the workflow, starting at a low rollout percentage.
-4. [ ] After Apple approves:
+3. [ ] Press **Submit for Review**.
+4. [ ] Play: products go live once the base plans are active and the app is published. Promote with the workflow, starting at a low rollout percentage.
+5. [ ] After Apple approves:
+   - Merge the PR that flips both products to `for_sale`: `status: 'draft'` → `'for_sale'` in `sold()` in `lib/billing/store-catalog.ts`. Read its Store catalog plan comment first.
+   - Set `APP_STORE_ID` in `lib/billing/storeLinks.ts` (same PR is fine), so the web paywall links to the listing.
+   - `launch:check --stage release` passes.
    - Release the version.
-   - Merge the PR that flips both products to `for_sale`.
    - **Set `BILLING_ENFORCEMENT=on`** and redeploy, **the same day you release.** Under `shadow` the app already shows the paywall (so testers and App Review see it), but the server lets everyone through. A released app left on `shadow` shows real families a paywall that doesn't actually block anything.
    - From this moment the web app paywalls too, and sends people to the app to subscribe.
-5. [ ] Check your family's comps are still there (they were added after the Phase 3 deploy): `npx tsx scripts/comp-account.ts --env-file <prod env file> --list`. Comp anyone else who should never see the paywall the same way ([above](#after-the-phase-3-deploy-no-store-setup-needed)).
-6. [ ] Watch for the first week:
+6. [ ] Check your family's comps are still there (they were added after the Phase 3 deploy): `npx tsx scripts/comp-account.ts --env-file <prod env file> --list`. Comp anyone else who should never see the paywall the same way ([above](#after-the-phase-3-deploy-no-store-setup-needed)).
+7. [ ] Watch for the first week:
    - RevenueCat webhook deliveries
    - The "Store catalog drift" issue
-   - `usage_events` cost per story versus the spec's estimate
+   - `npm run billing:report`: cost per story versus the spec's estimate, and who's hitting limits
    - The Anthropic and OpenAI spend dashboards
 
 ---
@@ -480,3 +497,5 @@ Delete the Vercel token when you're done.
 | iOS CI: "maximum number of certificates" | CI dev certs piled up | `store:release:ios-prune-dev-certs` runs every release; revoke old "Created via API" certs by hand once |
 | Android CI signs with the debug key | `keystore.properties` not written | The job asserts `Config: release`; check the Secret Manager bindings in 5.4 |
 | Everyone suddenly locked out | Enforcement bug | Set `BILLING_ENFORCEMENT=shadow` in Vercel and redeploy. Nothing is lost; every block is logged. |
+| A new account says its free stories are used | It was made with the email of a deleted account (free-tier tombstone, Phase 5). Its `usage_events` rows have `meta.carried_over` | Working as intended. For goodwill, comp it, or delete its carried-over rows: `delete from usage_events where user_id = '<uuid>' and meta->>'carried_over' = 'true';` |
+| Play promotion refuses: "release notes are written for testers" | The closed-testing build's notes mention sandbox/test/beta | Bump with `npm run native:version`, rewrite the notes for families, merge, then promote the new build |

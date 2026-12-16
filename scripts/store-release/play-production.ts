@@ -19,6 +19,7 @@ import {
   type PlayReview,
   type PlayTrackRelease,
 } from "./play";
+import { testerOnlyWording } from "./release-notes";
 
 export type ProductionAction =
   /** Put a tested build on production, or raise its staged rollout. */
@@ -206,6 +207,18 @@ export function planProduction(
               r === current ? [next] : r.status === "completed" ? [r] : []
             ),
     };
+  }
+
+  // Production users see the tested release's notes as they are. Builds
+  // uploaded before release-notes.ts refused tester wording can still carry it.
+  const tester = (target.release.releaseNotes ?? []).flatMap((n) =>
+    testerOnlyWording(n.text).map((t) => `${n.language} "${t}"`)
+  );
+  if (tester.length > 0) {
+    throw new Error(
+      `${name}'s release notes are written for testers (${tester.join(", ")}), and production users would see them. ` +
+        "Ship a build with public notes first: npm run native:version, rewrite store-assets/release-notes/en-US.txt, merge."
+    );
   }
 
   const highest = Math.max(0, ...production.flatMap(codesOf));

@@ -9,6 +9,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ContactEmail } from '@/components/legal/ContactEmail'
 import { LegalDoc } from '@/components/legal/LegalDoc'
+import { ACCOUNT_DELETION_KEPT } from '@/lib/account/copy'
 import { EFFECTIVE_DATE, LEGAL_ENTITY, LEGAL_PATHS, MAILING_ADDRESS, PRODUCT_NAME } from '@/lib/legal'
 
 export const metadata: Metadata = {
@@ -265,6 +266,7 @@ export default function PrivacyPolicyPage() {
           them, and your stored photos, pictures and recordings, right away. Copies can remain in our providers&apos;
           backups and logs for a limited period until they&apos;re overwritten.
         </li>
+        <li>{ACCOUNT_DELETION_KEPT}</li>
       </ul>
 
       <h2>Deleting your account</h2>

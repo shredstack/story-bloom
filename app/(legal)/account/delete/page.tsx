@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { ContactEmail } from '@/components/legal/ContactEmail'
 import { LegalDoc } from '@/components/legal/LegalDoc'
 import { StoreSubscriptionNotice } from '@/components/parent/StoreSubscriptionNotice'
-import { ACCOUNT_DELETION_ITEMS } from '@/lib/account/copy'
+import { ACCOUNT_DELETION_ITEMS, ACCOUNT_DELETION_KEPT } from '@/lib/account/copy'
 import { LEGAL_PATHS, PRODUCT_NAME } from '@/lib/legal'
 import { createClient } from '@/lib/supabase/server'
 
@@ -93,6 +93,7 @@ export default async function DeleteAccountInfoPage({
           <li key={item}>{item}</li>
         ))}
       </ul>
+      <p>{ACCOUNT_DELETION_KEPT}</p>
       <p>
         This can&apos;t be undone. Copies can remain in our service providers&apos; backups and logs for a limited period
         until they&apos;re overwritten. See our <Link href={LEGAL_PATHS.privacy}>Privacy Policy</Link>.

@@ -11,6 +11,27 @@ export const RELEASE_NOTES_PATH = "store-assets/release-notes/en-US.txt";
 /** Play's per-language limit. TestFlight allows 4,000, so Play's is the binding one. */
 export const RELEASE_NOTES_MAX_CHARS = 500;
 
+/**
+ * Wording only a tester should read. Play's production promotion takes a closed
+ * testing build *with its notes* (play-production.ts), so any build's notes can
+ * reach the public unchanged: write them for families, not testers.
+ */
+const TESTER_ONLY_WORDING: readonly RegExp[] = [
+  /\bsandbox\b/i,
+  /\btest(?:ing)? build\b/i,
+  /\btestflight\b/i,
+  /\btesters?\b/i,
+  /\bbeta\b/i,
+];
+
+/** The tester-only phrases `text` contains, as written; empty when it has none. */
+export function testerOnlyWording(text: string): string[] {
+  return TESTER_ONLY_WORDING.flatMap((pattern) => {
+    const match = pattern.exec(text);
+    return match ? [match[0]] : [];
+  });
+}
+
 /** Every reason the notes can't ship; empty when they are fine. */
 export function releaseNotesProblems(text: string): string[] {
   const notes = text.trim();
@@ -23,6 +44,12 @@ export function releaseNotesProblems(text: string): string[] {
   }
   if (/\bkivi/i.test(notes)) {
     problems.push('says "Kivi"; the product is StoryBloom (BRAND.productName)');
+  }
+  const tester = testerOnlyWording(notes);
+  if (tester.length > 0) {
+    problems.push(
+      `says ${tester.map((t) => `"${t}"`).join(", ")}: these notes go to Play production users unchanged when the build is promoted, so write them for families`
+    );
   }
   return problems;
 }
