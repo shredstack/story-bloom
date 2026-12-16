@@ -479,7 +479,10 @@ jobs:
 
   # The App Review notes changed without a new build (a resubmission after
   # Apple asked for more information): write them to the editable App Store
-  # version. With a new build, `testflight` writes them instead.
+  # version. With a new build, `testflight` writes them instead. On a push it
+  # writes only when the push touched store-assets/app-review/, so an
+  # unrelated merge (an Android bump, lib/brand.ts) never overwrites notes
+  # edited by hand in App Store Connect; a manual run always writes.
   review-notes:
     needs: plan
     if: >-
@@ -493,8 +496,37 @@ jobs:
     env:
       GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
     steps:
+      # A failed compare (e.g. a force-push dropped `before`) counts as
+      # changed: writing the repo's notes is the job's normal behaviour.
+      - name: Did this push change the App Review notes?
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          if [ "$EVENT" != "push" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename'); then
+            echo "::warning::Couldn't compare $BEFORE...$AFTER; writing the App Review notes anyway."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$files" | grep -q '^store-assets/app-review/'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "App Review notes unchanged in this push; leaving App Store Connect alone."
+          fi
+
       - name: Check Google Cloud and the App Store key are configured
         id: keys
+        if: steps.notes.outputs.changed == 'true'
         env:
           CONFIGURED: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_RELEASE_SERVICE_ACCOUNT != '' && vars.GCP_PROJECT_ID != '' && vars.ASC_RELEASE_KEY_ID != '' && vars.ASC_RELEASE_ISSUER_ID != '' }}
         run: |

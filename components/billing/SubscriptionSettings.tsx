@@ -38,7 +38,11 @@ export function SubscriptionSettings() {
   const unlock = useGrownUpUnlock()
   const [pendingManage, setPendingManage] = useState<string | null>(null)
 
-  // Leave for the store once the gate is passed.
+  // Leave for the store once the gate is passed. A plain navigation is enough
+  // in the native app: Capacitor hands any off-origin URL (not in
+  // `allowNavigation`) to the OS instead of loading it in the WebView, so
+  // itms-apps:// opens the App Store and the https Play URL opens the Play
+  // Store app (Bridge.launchIntent / WebViewDelegationHandler).
   useEffect(() => {
     if (pendingManage && unlock.isUnlocked) {
       window.location.assign(pendingManage)
@@ -67,6 +71,7 @@ export function SubscriptionSettings() {
   }
 
   const { state } = summary
+  const expiresOn = state.kind === 'premium' ? formatDate(state.expiresAt) : null
   const manageUrl = manageSubscriptionUrl(platform)
   const boughtHere =
     state.kind === 'premium' &&
@@ -105,7 +110,7 @@ export function SubscriptionSettings() {
           <p>
             You have {BRAND.premiumName} as a gift from the {BRAND.productName} team. Nothing renews and there&apos;s
             nothing to manage.
-            {formatDate(state.expiresAt) ? ` It lasts until ${formatDate(state.expiresAt)}.` : ''}
+            {expiresOn ? ` It lasts until ${expiresOn}.` : ''}
           </p>
         )}
 
@@ -114,10 +119,10 @@ export function SubscriptionSettings() {
             <p>
               You&apos;re on {BRAND.premiumName}
               {storeLabel(state.store) ? `, through ${storeLabel(state.store)}` : ''}.
-              {formatDate(state.expiresAt)
+              {expiresOn
                 ? state.willRenew === false
-                  ? ` It ends on ${formatDate(state.expiresAt)} and won't renew.`
-                  : ` It renews on ${formatDate(state.expiresAt)}.`
+                  ? ` It ends on ${expiresOn} and won't renew.`
+                  : ` It renews on ${expiresOn}.`
                 : ''}
             </p>
             {!boughtHere && <p className="text-sm">{manageInstructions(state.store)}</p>}

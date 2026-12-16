@@ -239,7 +239,7 @@ keytool -genkeypair -v -keystore ~/.storybloom/keys/storybloom-upload.jks \
   -alias storybloom-upload -keyalg RSA -keysize 4096 -validity 10000
 ```
 
-Pick strong passwords. Write `android/keystore.properties` (it's git-ignored; check with `git check-ignore android/keystore.properties` before saving):
+Pick strong passwords **without a backslash (`\`)**: Java's `Properties` format treats `\` as an escape, so Gradle would read a different password from the one `keytool` stored, and signing fails with an unhelpful error. Any other character is fine. Write `android/keystore.properties` (it's git-ignored; check with `git check-ignore android/keystore.properties` before saving):
 
 ```properties
 storeFile=/Users/sarahdorich/.storybloom/keys/storybloom-upload.jks
