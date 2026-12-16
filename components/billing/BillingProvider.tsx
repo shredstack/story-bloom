@@ -65,8 +65,17 @@ export function BillingProvider({ userId, children }: { userId: string; children
   const [request, setRequest] = useState<PaywallRequest | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
+  // Read by event callbacks (paywall requests) that shouldn't resubscribe on
+  // every summary change; synced after commit, never during render.
   const summaryRef = useRef<AccessSummary | null>(null)
-  summaryRef.current = summary
+  useEffect(() => {
+    summaryRef.current = summary
+  }, [summary])
+
+  // Stable so PurchaseNotice's auto-dismiss timer isn't re-armed by unrelated
+  // provider re-renders (busy toggling, a background refresh).
+  const dismissNotice = useCallback(() => setNotice(null), [])
+  const closePaywall = useCallback(() => setRequest(null), [])
 
   const refresh = useCallback(async () => {
     try {
@@ -192,13 +201,13 @@ export function BillingProvider({ userId, children }: { userId: string; children
   return (
     <BillingContext.Provider value={value}>
       {children}
-      {request && <PaywallSheet request={request} onClose={() => setRequest(null)} />}
+      {request && <PaywallSheet request={request} onClose={closePaywall} />}
       {notice && (
         <PurchaseNotice
           notice={notice}
           busy={busy}
           onRestore={() => void restore()}
-          onDismiss={() => setNotice(null)}
+          onDismiss={dismissNotice}
         />
       )}
     </BillingContext.Provider>

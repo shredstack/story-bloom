@@ -634,20 +634,40 @@ jobs:
             const needs = JSON.parse(process.env.RESULTS);
             const plan = needs.plan.outputs ?? {};
             const failed = Object.entries(needs).filter(([, j]) => j.result === 'failure').map(([name]) => `\`${name}\``);
-            await github.rest.issues.create({
+            const title = 'Store release failed';
+            const body = [
+              `Releasing the native apps at \`${context.sha.slice(0, 7)}\` stopped in ${failed.join(', ') || 'a job'}.`,
+              '',
+              `- Android ${plan.android_name ?? '?'} (${plan.android_code ?? '?'})`,
+              `- iOS ${plan.ios_marketing ?? '?'} (${plan.ios_build ?? '?'})`,
+              '',
+              'The run log names the failing step. Re-running is safe: `plan` re-checks the',
+              'stores, and an upload that already landed is skipped. A Play failure leaves no',
+              'half-done edit behind. Runbook: docs/runbooks/app-store-launch-setup.md.',
+              '',
+              `[Workflow run](${context.payload.repository.html_url}/actions/runs/${context.runId})`,
+            ].join('\n');
+            // Re-runs of a flaky release would otherwise open one issue each:
+            // add to the open one instead.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title: 'Store release failed',
-              body: [
-                `Releasing the native apps at \`${context.sha.slice(0, 7)}\` stopped in ${failed.join(', ') || 'a job'}.`,
-                '',
-                `- Android ${plan.android_name ?? '?'} (${plan.android_code ?? '?'})`,
-                `- iOS ${plan.ios_marketing ?? '?'} (${plan.ios_build ?? '?'})`,
-                '',
-                'The run log names the failing step. Re-running is safe: `plan` re-checks the',
-                'stores, and an upload that already landed is skipped. A Play failure leaves no',
-                'half-done edit behind. Runbook: docs/runbooks/app-store-launch-setup.md.',
-                '',
-                `[Workflow run](${context.payload.repository.html_url}/actions/runs/${context.runId})`,
-              ].join('\n'),
+              state: 'open',
+              per_page: 100,
             });
+            const existing = open.find((i) => !i.pull_request && i.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+            }

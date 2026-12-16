@@ -12,6 +12,14 @@ def hasReleaseKeystore = keystorePropertiesFile.exists()
 def keystoreProperties = new Properties()
 if (hasReleaseKeystore) {
     keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+    // A half-filled copy of the .example would otherwise fail deep inside
+    // signing with an opaque error; name the missing keys instead.
+    def missing = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].findAll {
+        !keystoreProperties[it]?.toString()?.trim()
+    }
+    if (missing) {
+        throw new GradleException("android/keystore.properties is missing ${missing.join(', ')}. See keystore.properties.example and docs/runbooks/app-store-launch-setup.md step 5.3.")
+    }
 }
 
 android {
