@@ -12,3 +12,12 @@ export const ACCOUNT_DELETION_ITEMS = [
   'Game and reading progress, Word Lists and cash-reward records',
   'Scavenger Hunt photos, worksheet photos and word recordings',
 ] as const
+
+/**
+ * The one thing kept after deletion (spec Phase 5, free-tier tombstones:
+ * supabase/migrations/20261216133247_free_tier_tombstones.sql). Shown wherever
+ * the list above is, and in the Privacy Policy.
+ */
+export const ACCOUNT_DELETION_KEPT =
+  "We keep one thing: a one-way scrambled code (a hash) made from your email address, with how many of the free stories and free game turns were used. It can't be turned back into your email. It only stops the free stories from starting over if an account is made again with the same email."
+

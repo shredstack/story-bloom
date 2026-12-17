@@ -3,22 +3,23 @@
  *
  * ⚠️ PLACEHOLDERS: every value in square brackets below must be filled in by
  * Sarah before the store submission (spec Phase 2 notes). The pages show a
- * "draft" notice while any placeholder remains (see LEGAL_DRAFT).
+ * "draft" notice while any placeholder remains (see LEGAL_DRAFT), and
+ * `npm run launch:check` fails on them.
  *
- * Don't put a personal email address here.
+ * Everything here is printed on public pages and committed to a public repo.
  */
 
 import { BRAND } from './brand'
 
-/** The seller / legal entity (spec decision D9). */
-export const LEGAL_ENTITY = '[LEGAL ENTITY NAME]'
+/** The seller / legal entity (spec decision D9): the developer accounts' legal name. */
+export const LEGAL_ENTITY = 'Sarah Dorich'
 /** Contact for privacy requests and support. Not a personal address. */
-export const CONTACT_EMAIL = '[CONTACT EMAIL]'
-export const MAILING_ADDRESS = '[MAILING ADDRESS]'
+export const CONTACT_EMAIL = 'shredstacksarah@gmail.com'
+export const MAILING_ADDRESS = '487 E 12600 S, Draper, UT 84020'
 /** When the current text takes effect, e.g. 'January 15, 2027'. */
 export const EFFECTIVE_DATE = '[EFFECTIVE DATE]'
 /** The terms' governing-law jurisdiction, e.g. 'the State of Utah, United States'. */
-export const GOVERNING_LAW = '[GOVERNING LAW JURISDICTION]'
+export const GOVERNING_LAW = 'the State of Utah, United States'
 
 /** Names come from lib/brand.ts, so a rename is one file. */
 export const PRODUCT_NAME = BRAND.productName
@@ -29,6 +30,8 @@ export const LEGAL_PATHS = {
   privacy: '/privacy',
   terms: '/terms',
   deleteAccount: '/account/delete',
+  /** Who the app is for: the App Store "Age Suitability URL". */
+  ages: '/ages',
   /** Where a signed-in parent deletes the account (behind the parental gate). */
   parentAccount: '/parent/account',
 } as const

@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { Button, Card, Input } from '@/components/ui'
 import { StoreSubscriptionNotice } from '@/components/parent/StoreSubscriptionNotice'
-import { ACCOUNT_DELETION_ITEMS } from '@/lib/account/copy'
+import { ACCOUNT_DELETION_ITEMS, ACCOUNT_DELETION_KEPT } from '@/lib/account/copy'
 import { DELETE_CONFIRMATION } from '@/lib/account/deleteAccount'
 import { redirectToSignIn } from '@/lib/api/redirectToSignIn'
 import { signOutEverywhere } from '@/lib/auth/signOut'
@@ -106,6 +106,7 @@ export function DeleteAccountSection() {
           <li key={item}>{item}</li>
         ))}
       </ul>
+      <p className="mb-3 text-sm text-gray-600">{ACCOUNT_DELETION_KEPT}</p>
       <p className="mb-3 text-sm font-semibold text-red-700">This can&apos;t be undone.</p>
       <StoreSubscriptionNotice />
 

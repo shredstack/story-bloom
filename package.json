@@ -24,6 +24,8 @@
     "store:release:ios-prune-dev-certs": "tsx scripts/store-release/asc-prune-dev-certs.ts",
     "native:version": "tsx scripts/native-version.ts",
     "billing:reset-demo": "tsx scripts/reset-demo-account.ts",
+    "billing:report": "tsx scripts/usage-report.ts",
+    "launch:check": "tsx scripts/launch-check.ts",
     "build:mobile": "./scripts/build-mobile.sh",
     "cap:sync": "npx cap sync",
     "cap:sync:ios": "npx cap sync ios",

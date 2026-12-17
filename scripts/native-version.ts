@@ -190,7 +190,7 @@ function main() {
   writeFileSync(GRADLE, nextGradle);
   console.log(
     `Now write what this build changes in ${RELEASE_NOTES_PATH} (≤ 500 characters, "you" voice). ` +
-      "Play and TestFlight show it to testers, and `--check` fails until it changes."
+      "Testers see it first, and production users see the same text once the build is promoted, so write it for families. `--check` fails until it changes."
   );
 }
 

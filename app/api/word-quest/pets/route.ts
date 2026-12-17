@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { requireAccess } from '@/lib/billing/access'
 import { getEnforcementMode } from '@/lib/billing/plans'
@@ -76,6 +76,9 @@ interface CreatePetBody {
 }
 
 // POST: Create a new pet
+// Room for the portrait generated in after(), as generate-image allows.
+export const maxDuration = 60
+
 export async function POST(request: NextRequest) {
   // Outside the try so the catch can release a reserved portrait slot.
   const mode = getEnforcementMode()
@@ -188,27 +191,30 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Trigger async image generation if requested (fire and forget). From here
-    // the background job owns the slot, so the catch below must not finish it.
+    // Generate the portrait after the response is sent. From here the
+    // background job owns the slot, so the catch below must not finish it.
+    // after() keeps the function alive until the job settles (up to
+    // maxDuration); a bare un-awaited promise could be frozen mid-way on
+    // Vercel, leaving the pet 'pending' and its slot reserved.
     const backgroundUsageId = usageId
     usageId = null
     if (generateImage) {
-      // Don't await - let it run in the background. If the function is cut off
-      // before finishing, the reserved slot stops counting after 10 minutes.
       const startedAt = Date.now()
-      generateAndSavePetImage(pet.id, imagePrompt)
-        .then((result) =>
-          finishUsage(backgroundUsageId, result.success ? 'succeeded' : 'failed', null, {
-            duration_ms: Date.now() - startedAt,
-            enforcement: mode,
-            source: 'create',
-            ...(result.success ? {} : { error: (result.error ?? 'unknown').slice(0, 200) }),
+      after(() =>
+        generateAndSavePetImage(pet.id, imagePrompt)
+          .then((result) =>
+            finishUsage(backgroundUsageId, result.success ? 'succeeded' : 'failed', null, {
+              duration_ms: Date.now() - startedAt,
+              enforcement: mode,
+              source: 'create',
+              ...(result.success ? {} : { error: (result.error ?? 'unknown').slice(0, 200) }),
+            })
+          )
+          .catch((err) => {
+            console.error('Background image generation failed:', err)
+            return finishUsage(backgroundUsageId, 'failed', null, { enforcement: mode, source: 'create', error: 'threw' })
           })
-        )
-        .catch((err) => {
-          console.error('Background image generation failed:', err)
-          return finishUsage(backgroundUsageId, 'failed', null, { enforcement: mode, source: 'create', error: 'threw' })
-        })
+      )
     }
 
     return NextResponse.json({ pet })

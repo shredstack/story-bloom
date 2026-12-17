@@ -74,10 +74,10 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
 
 **Unblocks:** products loading at all, even in sandbox.
 
-**Seller name decision (spec D9).** The App Store and Play listings show the *developer account's* legal name as the seller. In App Store Connect → Business, and in Play Console → Settings → Developer account, check the legal entity. If it says Kivi Wellness and you don't want StoryBloom sold under that name, **stop here** and decide on a separate account before creating app records. Moving an app later is painful.
+**Seller name (spec D9, decided).** The App Store and Play listings show the *developer account's* legal name as the seller: **Sarah Dorich** (individual account), which is `LEGAL_ENTITY` in `lib/legal.ts`. If that ever changes (e.g. to an LLC), change it there and in both consoles before submitting. Moving an app between accounts later is painful.
 
 **Apple** (App Store Connect → Business):
-- [ ] **Paid Apps agreement** is *Active*.
+- [x] **Paid Apps agreement** is *Active* (checked Dec 16, 2026).
 - [ ] Tax forms and banking are *Active*. These are shared with Kivi, so they should already be done.
 - [ ] **App Store Small Business Program**: confirm enrolled (15% commission). Enrollment is per account.
 
@@ -101,8 +101,11 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
    - Platform iOS, name **StoryBloom**. If the name is taken, use something like "StoryBloom: Kids Reading". Name and subtitle come from `lib/brand.ts` afterwards.
    - Language English (U.S.), bundle id from step 1, SKU `storybloom-ios`, user access Full.
 3. App Information:
-   - Category **Education**. Don't opt into the Kids Category (spec D8).
-   - Fill in the **age rating** questionnaire; it should come out 4+.
+   - Primary category **Education**, secondary **Books**. Don't opt into the Kids Category (spec D8).
+   - Name and subtitle: type them to match `lib/brand.ts` (`productName`, `tagline`). `npm run store:listing` overwrites them from there afterwards, so change them in code, not in the console.
+   - License agreement: keep Apple's standard EULA. The description links the Terms of Use (Guideline 3.1.2).
+   - Fill in the **age rating** questionnaire; it should come out 4+. Leave **Made for Kids** off (that's the Kids Category, and it's what asks for a 5-and-under / 6–8 / 9–11 band). Answer from what the app does: parental controls **Yes** (Parent PIN or grown-up math gate), age assurance **No**, and no unrestricted web access, user-generated content shared between users, chat, ads, location or mature content.
+   - **Age Suitability URL**: `https://story-bloom.shredstack.net/ages` (`app/(legal)/ages/page.tsx`). Keep that page true of the app when features change.
    - Content rights: "does not contain third-party content".
 4. App Privacy:
    - Privacy policy URL `https://story-bloom.shredstack.net/privacy`. The page ships in spec Phase 2; it must be live before you submit.
@@ -113,8 +116,8 @@ The Phase 3 PR's merge applies four migrations to production automatically (`dep
    - This writes `DEVELOPMENT_TEAM` into `project.pbxproj`; CI's cloud-managed signing needs it. It should match `teamID` in `ios/App/ExportOptions.plist`.
    - Merging a `project.pbxproj` change starts `release_native.yml`. Before step 6 its build jobs skip cleanly. After step 6 that merge is a real release, so merge this one before step 6.
    - Check that `ITSAppUsesNonExemptEncryption` = `NO` is in `Info.plist` (the Phase 4 PR added it).
-7. Copy the app's **Apple ID** (App Store Connect → App Information → General) into `APP_STORE_ID` in `lib/billing/storeLinks.ts`, in a small PR. Until then the web paywall tells parents to search the App Store for StoryBloom instead of linking to it.
 6. Sandbox testers (Users and Access → Sandbox): the existing Kivi testers work for StoryBloom too. Their storefront must be **United States**.
+7. Copy the app's **Apple ID** (App Store Connect → App Information → General) into `APP_STORE_ID` in `lib/billing/storeLinks.ts`, in a small PR. Until then the web paywall tells parents to search the App Store for StoryBloom instead of linking to it.
 
 ### Google Play
 
@@ -430,7 +433,8 @@ Delete the Vercel token when you're done.
 2. [ ] **First catalog apply via PR.** The catalog itself merged in Phase 3, before the keys existed, so its merge skipped. To get a real plan, open a small PR that touches a catalog file, after step 6: a comment edit in `lib/billing/store-catalog.ts` is enough. (The review screenshot from step 9 can't be this PR: the paywall only shows prices once this apply has created the products. It goes in a later catalog PR.) Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies exactly that plan. Then run `npm run store:sync` again; it should be clean.
    - Break-glass alternative: Actions → *Sync Store Catalog* → Run workflow with `without_pr_plan` ticked, after reading the plan from step 10.1. It skips the PR-comment comparison, so use it deliberately.
 3. [ ] **Release rehearsal**: Actions → *Release Native Apps* → Run workflow → `dry_run` ticked. Both platforms build and check against the stores; nothing uploads.
-4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing.
+4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing. (Phase 5 already bumped to **1.0 (2)** with public launch notes. That's the launch build.)
+   - **Write the notes for families, not testers.** Play's production promotion copies the closed-testing build's notes to every user. The validator refuses "sandbox", "test build", "TestFlight", "tester(s)" and "beta", and the promotion refuses a build whose notes contain them (so 1.0 (1), if it was uploaded, can't be promoted).
 5. [ ] **Sandbox test matrix** (spec [Testing](../proposals/app-store-launch-and-subscriptions.md#testing)) on an iPad and an Android tablet:
    - Buy, upgrade, cancel, expire, restore
    - Sign out and sign in as another account
@@ -442,24 +446,40 @@ Delete the Vercel token when you're done.
 
 ## 11. Submission and launch day
 
-1. [ ] App Store Connect → **App Review**. The draft submission (staged by CI's `store:review-items`) must list the **app version and both subscriptions together**; Apple rejects first subscriptions submitted without a version (2.1(b)). Review notes are synced from `store-assets/app-review/notes.txt`. Check they include:
+**Gate each half with the preflight.** It's read-only and exits 1 on anything blocking:
+```bash
+npm run launch:check -- --stage submit  --env-file <prod env file> --demo-email <demo account email>
+npm run launch:check -- --stage release --env-file <prod env file>
+```
+`submit` checks the legal placeholders in `lib/legal.ts`, the review screenshot, notes and listing, that the Phase 5 migration reached production, that the webhook has written at least one row, and that the demo account isn't comped and has its free stories. `release` adds both products `for_sale`, `APP_STORE_ID`, and a week of shadow data. Without `--env-file` it checks the repo only.
+
+**Before `on`, read the numbers:**
+```bash
+npm run billing:report -- --env-file <prod env file> --days 7
+```
+It shows the cost per saved story against the spec's $0.06, how many accounts *would* have been blocked and why, and stories per account (is 60/month right?). If the cost is far off, revisit [the spec's cost table](../proposals/app-store-launch-and-subscriptions.md#cost-per-user) before prices lock (they can still change while products are `draft`).
+
+1. [ ] `launch:check --stage submit` passes.
+2. [ ] App Store Connect → **App Review**. The draft submission (staged by CI's `store:review-items`) must list the **app version and both subscriptions together**; Apple rejects first subscriptions submitted without a version (2.1(b)). Review notes are synced from `store-assets/app-review/notes.txt`. Check they include:
    - The demo account (password entered by hand)
    - Where the paywall is
    - That it shows price, period, Restore, and Terms/Privacy
    - That story generation takes 30–90 seconds
    - The native features list (Guideline 4.2)
-2. [ ] Press **Submit for Review**.
-3. [ ] Play: products go live once the base plans are active and the app is published. Promote with the workflow, starting at a low rollout percentage.
-4. [ ] After Apple approves:
+3. [ ] Press **Submit for Review**.
+4. [ ] Play: products go live once the base plans are active and the app is published. Promote with the workflow, starting at a low rollout percentage.
+5. [ ] After Apple approves:
+   - Merge the PR that flips both products to `for_sale`: `status: 'draft'` → `'for_sale'` in `sold()` in `lib/billing/store-catalog.ts`. Read its Store catalog plan comment first.
+   - Set `APP_STORE_ID` in `lib/billing/storeLinks.ts` (same PR is fine), so the web paywall links to the listing.
+   - `launch:check --stage release` passes.
    - Release the version.
-   - Merge the PR that flips both products to `for_sale`.
    - **Set `BILLING_ENFORCEMENT=on`** and redeploy, **the same day you release.** Under `shadow` the app already shows the paywall (so testers and App Review see it), but the server lets everyone through. A released app left on `shadow` shows real families a paywall that doesn't actually block anything.
    - From this moment the web app paywalls too, and sends people to the app to subscribe.
-5. [ ] Check your family's comps are still there (they were added after the Phase 3 deploy): `npx tsx scripts/comp-account.ts --env-file <prod env file> --list`. Comp anyone else who should never see the paywall the same way ([above](#after-the-phase-3-deploy-no-store-setup-needed)).
-6. [ ] Watch for the first week:
+6. [ ] Check your family's comps are still there (they were added after the Phase 3 deploy): `npx tsx scripts/comp-account.ts --env-file <prod env file> --list`. Comp anyone else who should never see the paywall the same way ([above](#after-the-phase-3-deploy-no-store-setup-needed)).
+7. [ ] Watch for the first week:
    - RevenueCat webhook deliveries
    - The "Store catalog drift" issue
-   - `usage_events` cost per story versus the spec's estimate
+   - `npm run billing:report`: cost per story versus the spec's estimate, and who's hitting limits
    - The Anthropic and OpenAI spend dashboards
 
 ---
@@ -477,6 +497,9 @@ Delete the Vercel token when you're done.
 | Merge job stops: "change not shown in PR plan" | The console changed between PR and merge, or the PR plan couldn't read a console | Re-run the PR plan. Break-glass: run the workflow with `without_pr_plan` after reading the live plan. |
 | Webhook shows 403s in RevenueCat | `REVENUECAT_WEBHOOK_SECRET` and RevenueCat's header disagree | Re-run `npm run store:secrets -- --apply` |
 | Purchase succeeds but the app still shows the paywall | Webhook lag or failure; `REVENUECAT_SECRET_KEY` unset | Check webhook deliveries; the app's confirm poll offers Restore after about 30 s |
+| Xcode Organizer upload fails with "Copy failed" (distribution log: `rsync: on remote machine: --extended-attributes: unknown option … [server=3.x]`) | Homebrew `rsync` is ahead of `/usr/bin` on `PATH`. Xcode's `/usr/bin/rsync` (openrsync) starts its other end by looking up `rsync` on `PATH` and gets the Homebrew one, which rejects `-E`. `npm run cap:open:ios` passes your shell's `PATH` to Xcode. | `brew uninstall rsync` (or `brew unlink rsync`), quit Xcode fully, reopen it, then Organizer → the existing archive → Distribute App. No new archive is needed. |
 | iOS CI: "maximum number of certificates" | CI dev certs piled up | `store:release:ios-prune-dev-certs` runs every release; revoke old "Created via API" certs by hand once |
 | Android CI signs with the debug key | `keystore.properties` not written | The job asserts `Config: release`; check the Secret Manager bindings in 5.4 |
 | Everyone suddenly locked out | Enforcement bug | Set `BILLING_ENFORCEMENT=shadow` in Vercel and redeploy. Nothing is lost; every block is logged. |
+| A new account says its free stories are used | It was made with the email of a deleted account (free-tier tombstone, Phase 5). Its `usage_events` rows have `meta.carried_over` | Working as intended. For goodwill, comp it, or delete its carried-over rows: `delete from usage_events where user_id = '<uuid>' and meta->>'carried_over' = 'true';` |
+| Play promotion refuses: "release notes are written for testers" | The closed-testing build's notes mention sandbox/test/beta | Bump with `npm run native:version`, rewrite the notes for families, merge, then promote the new build |

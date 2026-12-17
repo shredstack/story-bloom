@@ -52,6 +52,16 @@ describe("planProduction: promoting", () => {
     expect(plan.change).toMatch(/promote 24 \(1\.7\.1\).*100%/);
   });
 
+  it("refuses a build whose notes were written for testers", () => {
+    const sandbox: PlayTrackRelease = {
+      ...tested(2, "2 (1.0)"),
+      releaseNotes: [{ language: "en-US", text: "The first test build. Sandbox purchases are free." }],
+    };
+    expect(() => planProduction({ alpha: [sandbox], production: [] }, release(20))).toThrow(
+      /written for testers \(en-US "Sandbox", en-US "test build"\).*native:version/
+    );
+  });
+
   it("replaces the live build at 100%", () => {
     const plan = planProduction({ alpha: [tested(24)], production: [live(20)] }, release());
     expect(plan.releases.map((r) => r.versionCodes)).toEqual([["24"]]);

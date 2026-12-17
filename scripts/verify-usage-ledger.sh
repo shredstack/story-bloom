@@ -27,6 +27,13 @@
 #      write; the service role can.
 #  10. A client can't insert into stories any more (select/update/delete still work).
 #  11. The D5 backfill is idempotent: re-running it inserts nothing.
+#   Phase 5 (needs 20261216133247):
+#  12. Free-tier tombstones: deleting an account keeps its capped free usage
+#      under the email's hash; signing up again with that email (any case,
+#      padded) carries it over as succeeded rows, so the free stories don't
+#      reset. An account with no usage leaves no tombstone, repeated cycles
+#      never lower it, the tables and functions are service-role only, and a
+#      broken tombstone never blocks a delete.
 set -euo pipefail
 
 CONTAINER="${CONTAINER:-supabase_db_story-bloom}"
@@ -64,7 +71,17 @@ check() { # name, expected, actual
   fi
 }
 
-cleanup() { sql -c "delete from auth.users where id in ('$U1', '$U2', '$U3')" >/dev/null || true; }
+TEST_EMAILS="'ledger-test-1@example.test', 'ledger-test-2@example.test', 'ledger-test-3@example.test', 'ledger-test-4@example.test'"
+U4=00000000-0000-4000-8000-00000000a004
+U5=00000000-0000-4000-8000-00000000a005
+# Deleting the test users tombstones their usage (Phase 5), so clear those
+# tombstones too, or the next run's users would start with it.
+cleanup() {
+  sql -c "delete from auth.users where id in ('$U1', '$U2', '$U3', '$U4', '$U5')" >/dev/null || true
+  if [ "$(sql -c "select to_regclass('public.free_tier_tombstones') is not null")" = "t" ]; then
+    sql -c "delete from public.free_tier_tombstones where email_sha256 in (select public.free_tier_email_hash(e) from unnest(array[$TEST_EMAILS]) e)" >/dev/null || true
+  fi
+}
 trap cleanup EXIT
 cleanup
 
@@ -242,6 +259,64 @@ sql < "$BACKFILL" >/dev/null
 check "re-running the backfill inserts nothing" "$BEFORE" "$(sql -c "select count(*) from public.usage_events")"
 check "the backfilled story counts toward the free tier" "4" \
   "$(sql -c "select public.billing_access_facts('$U3', 'storybloom_premium') -> 'stories' ->> 'succeeded'")"
+
+if [ "$(sql -c "select count(*) from supabase_migrations.schema_migrations where version = '20261216133247'")" = "1" ]; then
+  echo "12. Free-tier tombstones"
+  new_user() { # id, email
+    sql -c "insert into auth.users (id, instance_id, aud, role, email, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+            values ('$1', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', '$2', '{}', '{}', now(), now())" >/dev/null
+  }
+  tomb() { sql -c "select coalesce((select story || '|' || pet_portrait || '|' || scavenger_verify from public.free_tier_tombstones where email_sha256 = public.free_tier_email_hash('ledger-test-4@example.test')), 'none')"; }
+  used() { sql -c "select coalesce(string_agg(feature || ':' || n, ',' order by feature), 'none') from (select feature, count(*) n from public.usage_events where user_id = '$1' and status = 'succeeded' group by feature) x"; }
+
+  new_user "$U4" 'ledger-test-4@example.test'
+  check "a fresh email carries nothing over" "none" "$(used "$U4")"
+  sql -c "delete from auth.users where id = '$U4'" >/dev/null
+  check "deleting an account with no usage leaves no tombstone" "none" "$(tomb)"
+
+  new_user "$U4" 'ledger-test-4@example.test'
+  sql -c "insert into public.usage_events (user_id, feature, status, request_id, access_kind)
+          select '$U4', f, s, gen_random_uuid(), 'trial'
+            from (values ('story', 'succeeded'), ('story', 'succeeded'), ('story', 'succeeded'), ('story', 'succeeded'), ('story', 'succeeded'),
+                         ('story', 'failed'), ('story', 'reserved'), ('pet_portrait', 'succeeded'), ('ocr', 'succeeded'),
+                         ('scavenger_verify', 'succeeded'), ('scavenger_verify', 'succeeded')) v(f, s)" >/dev/null
+  sql -c "delete from auth.users where id = '$U4'" >/dev/null
+  check "delete keeps succeeded usage, capped at the free allowance (5 stories → 3)" "3|1|2" "$(tomb)"
+  check "the tombstone holds only a hash, not the email" "0" \
+    "$(sql -c "select count(*) from public.free_tier_tombstones where email_sha256 like '%@%' or email_sha256 like '%ledger%'")"
+
+  new_user "$U5" '  Ledger-Test-4@Example.TEST '
+  check "re-signing up (any case, padded) carries the usage over" "pet_portrait:1,scavenger_verify:2,story:3" "$(used "$U5")"
+  check "carried rows are flagged and dated at the deletion" "t" \
+    "$(sql -c "select bool_and((meta ->> 'carried_over')::boolean and access_kind = 'trial' and child_id is null and created_at = (select deleted_at from public.free_tier_tombstones where email_sha256 = public.free_tier_email_hash('ledger-test-4@example.test'))) from public.usage_events where user_id = '$U5'")"
+  check "the new account has no free stories left" "trial_limit" \
+    "$(sql -c "select public.reserve_usage('$U5', 'story', gen_random_uuid(), null, '$LIMITS'::jsonb) ->> 'reason'")"
+  check "billing_access_facts counts them" "3" \
+    "$(sql -c "select public.billing_access_facts('$U5', 'storybloom_premium') -> 'stories' ->> 'succeeded'")"
+
+  sql -c "delete from auth.users where id = '$U5'" >/dev/null
+  check "a second delete with no new usage keeps the tombstone as it was" "3|1|2" "$(tomb)"
+  new_user "$U4" 'ledger-test-4@example.test'
+  check "...and a third signup still carries it" "pet_portrait:1,scavenger_verify:2,story:3" "$(used "$U4")"
+
+  for role in anon authenticated; do
+    OUT="$(sql -c "set role $role; select count(*) from public.free_tier_tombstones" 2>&1 || true)"
+    if echo "$OUT" | grep -q 'permission denied'; then R=denied; else R="allowed: $OUT"; fi
+    check "$role can't read free_tier_tombstones" "denied" "$R"
+    OUT="$(sql -c "set role $role; select public.free_tier_email_hash('x@example.test')" 2>&1 || true)"
+    if echo "$OUT" | grep -q 'permission denied'; then R=denied; else R="allowed: $OUT"; fi
+    check "$role can't call free_tier_email_hash" "denied" "$R"
+  done
+
+  # Fail open: a tombstone that can't be written (here: a check constraint
+  # rejects it) must not stop the account from being deleted.
+  sql -c "alter table public.free_tier_tombstones add constraint verify_block check (story < 0) not valid" >/dev/null
+  sql -c "insert into public.usage_events (user_id, feature, status, request_id, access_kind) values ('$U4', 'story', 'succeeded', gen_random_uuid(), 'trial')" >/dev/null
+  sql -c "delete from public.free_tier_tombstones where email_sha256 = public.free_tier_email_hash('ledger-test-4@example.test')" >/dev/null
+  sql -c "delete from auth.users where id = '$U4'" >/dev/null 2>&1 || true
+  sql -c "alter table public.free_tier_tombstones drop constraint verify_block" >/dev/null
+  check "a failing tombstone write doesn't block the delete" "0" "$(sql -c "select count(*) from auth.users where id = '$U4'")"
+fi
 
 echo
 echo "$PASS passed, $FAIL failed"
