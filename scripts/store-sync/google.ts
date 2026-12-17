@@ -13,7 +13,14 @@ import {
   type StoreMarket,
 } from "../../lib/billing/store-catalog";
 import { HttpError, requestJson } from "./http";
-import type { Action, LivePrices, ObservedGoogle, PlaySubscription } from "./model";
+import {
+  PLAY_TRIAL_DURATION,
+  type Action,
+  type LivePrices,
+  type ObservedGoogle,
+  type PlayOffer,
+  type PlaySubscription,
+} from "./model";
 
 export const PLAY_BASE = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications";
 
@@ -104,11 +111,78 @@ const listSchema = z
   })
   .passthrough();
 
+const offerPhaseSchema = z
+  .object({
+    recurrenceCount: z.number().optional(),
+    duration: z.string().optional(),
+    regionalConfigs: z
+      .array(z.object({ regionCode: z.string(), free: z.unknown().optional() }).passthrough())
+      .optional(),
+  })
+  .passthrough();
+
+export const playOfferSchema = z
+  .object({
+    offerId: z.string(),
+    state: z.string().optional(),
+    phases: z.array(offerPhaseSchema).optional(),
+  })
+  .passthrough();
+
+const offersListSchema = z
+  .object({
+    subscriptionOffers: z.array(playOfferSchema).optional(),
+    nextPageToken: z.string().optional(),
+  })
+  .passthrough();
+
+/**
+ * An offer as the plan reads it. `freePhase` is the first phase's duration
+ * when that phase is one free period in every catalog market (a free trial).
+ */
+export function normalizeOffer(o: z.infer<typeof playOfferSchema>): PlayOffer {
+  const first = o.phases?.[0];
+  const regions = STORE_MARKETS.map((m) => PLAY_MARKET[m].region);
+  const freeEverywhere =
+    !!first &&
+    (first.recurrenceCount ?? 1) === 1 &&
+    regions.every((region) =>
+      first.regionalConfigs?.some((r) => r.regionCode === region && r.free !== undefined)
+    );
+  return {
+    offerId: o.offerId,
+    state: o.state ?? "STATE_UNSPECIFIED",
+    freePhase: freeEverywhere ? (first?.duration ?? null) : null,
+  };
+}
+
+async function readOffers(
+  get: GoogleClient,
+  productId: string,
+  basePlanId: string
+): Promise<PlayOffer[]> {
+  const offers: PlayOffer[] = [];
+  let pageToken: string | undefined;
+  do {
+    const query = `pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+    // Like the subscription list, an empty list may come back as an empty body.
+    const body = offersListSchema.parse(
+      (await get(`/subscriptions/${productId}/basePlans/${basePlanId}/offers?${query}`)) ?? {}
+    );
+    offers.push(...(body.subscriptionOffers ?? []).map(normalizeOffer));
+    pageToken = body.nextPageToken;
+  } while (pageToken);
+  return offers;
+}
+
 const convertSchema = z
   .object({ regionVersion: z.object({ version: z.string() }).optional() })
   .passthrough();
 
-function normalize(s: z.infer<typeof playSubscriptionSchema>): PlaySubscription {
+function normalize(
+  s: z.infer<typeof playSubscriptionSchema>,
+  offersByBasePlan: ReadonlyMap<string, PlayOffer[]> = new Map()
+): PlaySubscription {
   return {
     productId: s.productId,
     listings: (s.listings ?? []).map((l) => ({
@@ -136,6 +210,7 @@ function normalize(s: z.infer<typeof playSubscriptionSchema>): PlaySubscription 
           .map((r) => r.regionCode)
           .sort(),
         otherRegionsAvailable: b.otherRegionsConfig?.newSubscriberAvailability === true,
+        offers: offersByBasePlan.get(b.basePlanId) ?? [],
       };
     }),
   };
@@ -148,7 +223,14 @@ export async function readGoogle(get: GoogleClient): Promise<ObservedGoogle> {
     const query = `pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
     // Play answers an app with no subscriptions with an empty body.
     const body = listSchema.parse((await get(`/subscriptions?${query}`)) ?? {});
-    subscriptions.push(...(body.subscriptions ?? []).map(normalize));
+    for (const s of body.subscriptions ?? []) {
+      const offers = new Map<string, PlayOffer[]>();
+      // Sequential: a couple of base plans, well inside Play's quota.
+      for (const b of s.basePlans ?? []) {
+        offers.set(b.basePlanId, await readOffers(get, s.productId, b.basePlanId));
+      }
+      subscriptions.push(normalize(s, offers));
+    }
     pageToken = body.nextPageToken;
   } while (pageToken);
   return { subscriptions };
@@ -265,6 +347,42 @@ async function upsertSubscription(get: GoogleClient, packageName: string, action
   });
 }
 
+type OfferCreateAction = Extract<Action, { kind: "google.offer.create" }>;
+
+/** The body of a free-trial offer: one free period in each market, for first-time subscribers. */
+export function trialOfferBody(packageName: string, action: OfferCreateAction) {
+  const regions = STORE_MARKETS.map((m) => PLAY_MARKET[m].region);
+  return {
+    packageName,
+    productId: action.productId,
+    basePlanId: action.basePlanId,
+    offerId: action.offerId,
+    phases: [
+      {
+        recurrenceCount: 1,
+        duration: PLAY_TRIAL_DURATION[action.trial],
+        regionalConfigs: regions.map((regionCode) => ({ regionCode, free: {} })),
+      },
+    ],
+    // Once per customer per app, like Apple's once per subscription group: a
+    // family that had the trial on monthly doesn't get it again on annual.
+    targeting: { acquisitionRule: { scope: { anySubscriptionInApp: {} } } },
+    regionalConfigs: regions.map((regionCode) => ({ regionCode, newSubscriberAvailability: true })),
+  };
+}
+
+/** Create the offer as a draft; `google.offer.activate` follows in the same plan. */
+async function createTrialOffer(get: GoogleClient, packageName: string, action: OfferCreateAction) {
+  const query = new URLSearchParams({
+    offerId: action.offerId,
+    "regionsVersion.version": await currentRegionsVersion(get),
+  });
+  await get(
+    `/subscriptions/${action.productId}/basePlans/${action.basePlanId}/offers?${query.toString()}`,
+    { method: "POST", json: trialOfferBody(packageName, action) }
+  );
+}
+
 export async function applyGoogleAction(
   get: GoogleClient,
   packageName: string,
@@ -279,6 +397,15 @@ export async function applyGoogleAction(
         method: "POST",
         json: {},
       });
+      return;
+    case "google.offer.create":
+      await createTrialOffer(get, packageName, action);
+      return;
+    case "google.offer.activate":
+      await get(
+        `/subscriptions/${action.productId}/basePlans/${action.basePlanId}/offers/${action.offerId}:activate`,
+        { method: "POST", json: {} }
+      );
       return;
     default:
       throw new Error(`Google apply can't handle ${action.kind}`);

@@ -12,9 +12,17 @@ import {
   type FeatureLock,
 } from '@/lib/billing/paywall'
 import { onPaywallRequest, type PaywallRequest, type PaywallSurface } from '@/lib/billing/paywallEvents'
+import type { BillingPeriod, PremiumOffer } from '@/lib/billing/premiumOffer'
 import { usePlatform } from '@/lib/native/usePlatform'
 import { initRevenueCat, isUserCancelledError } from '@/lib/revenuecat/client'
-import { purchasePremium, restorePremium, type BillingPeriod } from '@/lib/revenuecat/purchase'
+import { getNativePremiumOffer, purchasePremium, restorePremium } from '@/lib/revenuecat/purchase'
+import {
+  getWebManagementUrl,
+  getWebPremiumOffer,
+  isWebUserCancelledError,
+  purchaseWebPremium,
+  webBillingKey,
+} from '@/lib/revenuecat/web'
 import { PaywallSheet } from './PaywallSheet'
 import { PurchaseNotice, type Notice } from './PurchaseNotice'
 
@@ -31,8 +39,18 @@ interface BillingContextValue {
   lockFor: (feature: PaywalledFeature) => FeatureLock
   freeStoriesLeft: number | null
   openPaywall: (surface: PaywallSurface, reason?: AccessBlockReason | null) => void
+  /**
+   * Whether Premium can be bought where the parent is: always in the app (the
+   * App Store / Google Play), and on the website once web checkout is
+   * configured (NEXT_PUBLIC_RC_WEB_API_KEY; spec Phase 6).
+   */
+  canPurchaseHere: boolean
+  /** What's on sale here, from the store itself; null when it has nothing to sell. */
+  loadOffer: () => Promise<PremiumOffer | null>
   purchase: (period: BillingPeriod) => Promise<void>
   restore: () => Promise<void>
+  /** RevenueCat's customer portal for a web subscription; null when there's none. Website only. */
+  webManagementUrl: () => Promise<string | null>
   busy: boolean
 }
 
@@ -50,15 +68,29 @@ export function useBilling(): BillingContextValue {
  *
  * - Reads GET /api/billing/access on mount, when the app comes back to the
  *   foreground, after a 402, and after a purchase.
- * - Configures RevenueCat for this user in the native app (a no-op on web).
+ * - Configures RevenueCat for this user in the native app. On the website,
+ *   RevenueCat Billing loads on first use (lib/revenuecat/web.ts), and only
+ *   when web checkout is configured.
  * - Listens for paywall requests (lib/billing/paywallEvents.ts): a 402 from
  *   billingFetch, a locked button, Settings.
  * - Purchase and restore: the store's receipt unlocks the UI at once
  *   (`optimisticPremium`), then confirmPremium polls until the server agrees.
  *   If it never does, the server's answer wins and a notice offers Restore.
+ *   The same holds for a web purchase (RevenueCat's checkout, on Stripe).
  */
-export function BillingProvider({ userId, children }: { userId: string; children: ReactNode }) {
+export function BillingProvider({
+  userId,
+  email,
+  children,
+}: {
+  userId: string
+  /** The parent's sign-in email: the web checkout's receipt address. */
+  email: string | null
+  children: ReactNode
+}) {
   const { isNative } = usePlatform()
+  // The app sells through its store only (Guideline 3.1.1): never the web checkout.
+  const webCheckout = !isNative && webBillingKey() !== null
   const [summary, setSummary] = useState<AccessSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [optimisticPremium, setOptimisticPremium] = useState(false)
@@ -137,13 +169,28 @@ export function BillingProvider({ userId, children }: { userId: string; children
     setNotice({ kind: 'not_confirmed' })
   }, [refresh])
 
+  const loadOffer = useCallback(async (): Promise<PremiumOffer | null> => {
+    if (isNative) return getNativePremiumOffer()
+    if (webCheckout) return getWebPremiumOffer(userId)
+    return null
+  }, [isNative, webCheckout, userId])
+
   const purchase = useCallback(
     async (period: BillingPeriod) => {
       setBusy(true)
       try {
-        const result = await purchasePremium(period)
+        const result = isNative
+          ? await purchasePremium(period)
+          : webCheckout
+            ? await purchaseWebPremium(userId, period, email)
+            : ({ status: 'unavailable', premium: false } as const)
         if (result.status === 'unavailable') {
-          setNotice({ kind: 'error', message: "Subscriptions aren't available on this device right now. Please try again later." })
+          setNotice({
+            kind: 'error',
+            message: isNative
+              ? "Subscriptions aren't available on this device right now. Please try again later."
+              : "Subscriptions aren't available here right now. Please try again later.",
+          })
         } else if (result.premium) {
           void afterStoreUnlock()
         } else {
@@ -151,7 +198,7 @@ export function BillingProvider({ userId, children }: { userId: string; children
           void refresh()
         }
       } catch (err) {
-        if (!isUserCancelledError(err)) {
+        if (!isUserCancelledError(err) && !isWebUserCancelledError(err)) {
           console.error('[billing] purchase failed', err)
           setNotice({ kind: 'error', message: "The purchase didn't go through. You weren't charged." })
         }
@@ -159,7 +206,12 @@ export function BillingProvider({ userId, children }: { userId: string; children
         setBusy(false)
       }
     },
-    [afterStoreUnlock, refresh]
+    [afterStoreUnlock, refresh, isNative, webCheckout, userId, email]
+  )
+
+  const webManagementUrl = useCallback(
+    async () => (webCheckout ? getWebManagementUrl(userId) : null),
+    [webCheckout, userId]
   )
 
   const restore = useCallback(async () => {
@@ -192,11 +244,27 @@ export function BillingProvider({ userId, children }: { userId: string; children
       lockFor: (feature) => featureLock(summary, feature, { isNative, optimisticPremium }),
       freeStoriesLeft: optimisticPremium ? null : freeStoriesLeft(summary, isNative),
       openPaywall,
+      canPurchaseHere: isNative || webCheckout,
+      loadOffer,
       purchase,
       restore,
+      webManagementUrl,
       busy,
     }
-  }, [summary, loading, refresh, isNative, optimisticPremium, openPaywall, purchase, restore, busy])
+  }, [
+    summary,
+    loading,
+    refresh,
+    isNative,
+    webCheckout,
+    optimisticPremium,
+    openPaywall,
+    loadOffer,
+    purchase,
+    restore,
+    webManagementUrl,
+    busy,
+  ])
 
   return (
     <BillingContext.Provider value={value}>

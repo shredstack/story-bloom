@@ -5,7 +5,7 @@ import { Button, Card } from '@/components/ui'
 import { GrownUpPrompt } from '@/components/games/GrownUpPrompt'
 import { BRAND } from '@/lib/brand'
 import { subscriptionRequiredMessage } from '@/lib/billing/messages'
-import { manageSubscriptionUrl, storeLabel } from '@/lib/billing/paywall'
+import { manageInstructions, manageSubscriptionUrl, managedHere, storeLabel } from '@/lib/billing/paywall'
 import { useGrownUpUnlock } from '@/lib/hooks/useGrownUpUnlock'
 import { usePlatform } from '@/lib/native/usePlatform'
 import { useBilling } from './BillingProvider'
@@ -14,14 +14,6 @@ function formatDate(iso: string | undefined): string | null {
   if (!iso) return null
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })
-}
-
-/** Where to manage a subscription bought in `store`, in words (no link). */
-function manageInstructions(store: string | undefined): string {
-  if (store === 'play_store') {
-    return 'Manage or cancel it in Google Play: Profile → Payments & subscriptions → Subscriptions.'
-  }
-  return 'Manage or cancel it on your iPhone or iPad: Settings → your name → Subscriptions.'
 }
 
 /**
@@ -37,6 +29,8 @@ export function SubscriptionSettings() {
   const { isNative, platform } = usePlatform()
   const unlock = useGrownUpUnlock()
   const [pendingManage, setPendingManage] = useState<string | null>(null)
+  const [manageError, setManageError] = useState<string | null>(null)
+  const [findingPortal, setFindingPortal] = useState(false)
 
   // Leave for the store once the gate is passed. A plain navigation is enough
   // in the native app: Capacitor hands any off-origin URL (not in
@@ -72,20 +66,39 @@ export function SubscriptionSettings() {
 
   const { state } = summary
   const expiresOn = state.kind === 'premium' ? formatDate(state.expiresAt) : null
-  const manageUrl = manageSubscriptionUrl(platform)
-  const boughtHere =
-    state.kind === 'premium' &&
-    state.source === 'subscription' &&
-    ((platform === 'ios' && state.store === 'app_store') || (platform === 'android' && state.store === 'play_store'))
+  const boughtHere = state.kind === 'premium' && state.source === 'subscription' && managedHere(state.store, platform)
+  // The store's subscription settings in the app; RevenueCat's customer portal
+  // (cancel, change card, receipts) for a web subscription on the website.
+  const webSubscription = !isNative && boughtHere
+  const canManage = boughtHere && (webSubscription || manageSubscriptionUrl(platform) !== null)
 
-  const openManage = () => {
-    if (!manageUrl) return
+  const goManage = (url: string) => {
     if (unlock.isUnlocked) {
-      window.location.assign(manageUrl)
+      window.location.assign(url)
       return
     }
-    setPendingManage(manageUrl)
+    setPendingManage(url)
     unlock.requestUnlock()
+  }
+
+  const openManage = async () => {
+    setManageError(null)
+    if (!webSubscription) {
+      const url = manageSubscriptionUrl(platform)
+      if (url) goManage(url)
+      return
+    }
+    setFindingPortal(true)
+    try {
+      const url = await billing.webManagementUrl()
+      if (url) goManage(url)
+      else setManageError("We couldn't find your subscription's page. Use the link in any receipt email.")
+    } catch (err) {
+      console.warn('[billing] customer portal lookup failed', err)
+      setManageError("We couldn't open your subscription's page just now. Please try again.")
+    } finally {
+      setFindingPortal(false)
+    }
   }
 
   return (
@@ -149,11 +162,12 @@ export function SubscriptionSettings() {
         {!billing.isPremium && (
           <Button onClick={() => billing.openPaywall('settings')}>See {BRAND.premiumName}</Button>
         )}
-        {isNative && boughtHere && manageUrl && (
-          <Button variant="outline" onClick={openManage}>
+        {canManage && (
+          <Button variant="outline" loading={findingPortal} onClick={() => void openManage()}>
             Manage subscription
           </Button>
         )}
+        {manageError && <p className="text-sm text-red-600">{manageError}</p>}
         {isNative && (
           <Button variant="ghost" disabled={billing.busy} onClick={() => void billing.restore()}>
             Restore purchases
@@ -163,12 +177,16 @@ export function SubscriptionSettings() {
 
       {!isNative && (
         <p className="mt-4 text-xs text-gray-500">
-          Subscriptions are bought and managed in the {BRAND.productName} app on iPhone, iPad or Android. One
-          subscription covers this account everywhere, the web included.
+          {billing.canPurchaseHere
+            ? `Subscribe here or in the ${BRAND.productName} app on iPhone, iPad or Android. One subscription covers this account everywhere.`
+            : `Subscriptions are bought and managed in the ${BRAND.productName} app on iPhone, iPad or Android. One subscription covers this account everywhere, the web included.`}
         </p>
       )}
 
-      <GrownUpPrompt unlock={unlock} purpose="open your store's subscription settings" />
+      <GrownUpPrompt
+        unlock={unlock}
+        purpose={webSubscription ? 'manage your subscription' : "open your store's subscription settings"}
+      />
     </Card>
   )
 }

@@ -3,11 +3,16 @@
  * Kivi's src/lib/revenuecat/purchase.ts, with one offering: `storybloom_premium`
  * (RevenueCat's current offering), packages `$rc_monthly` and `$rc_annual`.
  */
+import { Capacitor } from '@capacitor/core'
 import { Purchases, type PurchasesOffering, type PurchasesPackage } from '@revenuecat/purchases-capacitor'
 import { ENTITLEMENT_ID, OFFERING_ID } from '@/lib/billing/ids'
+import { nativeFreeTrial, type BillingPeriod, type PeriodOffer, type PremiumOffer } from '@/lib/billing/premiumOffer'
 import { purchasesAvailable, whenRevenueCatReady } from './client'
 
-export type BillingPeriod = 'monthly' | 'annual'
+export type { BillingPeriod }
+
+/** RevenueCat's INTRO_ELIGIBILITY_STATUS_ELIGIBLE (a const enum value, inlined to keep this import type-only). */
+const INTRO_ELIGIBLE = 2
 
 /** The Premium offering, falling back to the current one; null when there's none. */
 export async function getPremiumOffering(): Promise<PurchasesOffering | null> {
@@ -37,14 +42,45 @@ export function packageForProduct(offering: PurchasesOffering, productId: string
   )
 }
 
-/** The store's own price strings (in the buyer's currency), or null when the store has nothing to sell. */
-export async function getPremiumPrices(): Promise<Record<BillingPeriod, string | null> | null> {
+/**
+ * Whether this customer can still get each product's introductory offer.
+ * iOS only (Android always answers "unknown"; Play filters offers itself).
+ * Null per product when RevenueCat can't tell, which shows no trial.
+ */
+async function iosTrialEligibility(productIds: string[]): Promise<Map<string, boolean | null>> {
+  const eligible = new Map<string, boolean | null>()
+  if (Capacitor.getPlatform() !== 'ios' || productIds.length === 0) return eligible
+  try {
+    const result = await Purchases.checkTrialOrIntroductoryPriceEligibility({ productIdentifiers: productIds })
+    for (const id of productIds) {
+      const status = result[id]?.status
+      eligible.set(id, status === undefined ? null : status === INTRO_ELIGIBLE)
+    }
+  } catch (err) {
+    console.warn('[revenuecat] trial eligibility check failed', err)
+  }
+  return eligible
+}
+
+/** The store's own prices (in the buyer's currency) and trials, or null when the store has nothing to sell. */
+export async function getNativePremiumOffer(): Promise<PremiumOffer | null> {
   const offering = await getPremiumOffering()
   if (!offering) return null
-  return {
-    monthly: offering.monthly?.product.priceString ?? null,
-    annual: offering.annual?.product.priceString ?? null,
-  }
+  const packages = { monthly: offering.monthly, annual: offering.annual }
+  const withIntro = Object.values(packages).flatMap((p) => (p?.product.introPrice ? [p.product.identifier] : []))
+  const eligibility = await iosTrialEligibility(withIntro)
+  const platform = Capacitor.getPlatform()
+  const offer = (pkg: PurchasesPackage | null | undefined): PeriodOffer | null =>
+    pkg
+      ? {
+          price: pkg.product.priceString,
+          freeTrial: nativeFreeTrial(pkg.product.introPrice, {
+            platform,
+            eligible: eligibility.get(pkg.product.identifier) ?? null,
+          }),
+        }
+      : null
+  return { monthly: offer(packages.monthly), annual: offer(packages.annual) }
 }
 
 export interface PurchaseResult {

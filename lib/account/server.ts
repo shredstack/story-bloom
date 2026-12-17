@@ -6,6 +6,7 @@
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { deleteRevenueCatCustomer } from '@/lib/revenuecat/server'
+import { cancelWebSubscriptions } from '@/lib/revenuecat/webSubscriptions'
 import type { AuthUserDeleteResult, DeleteAccountDeps } from './deleteAccount'
 import type { PasswordSignIn } from './reauth'
 import { deleteAccountStorage, type AccountLookups, type AccountStorage } from './storage'
@@ -122,9 +123,30 @@ export function supabaseAccountLookups(service: SupabaseClient): AccountLookups 
   }
 }
 
+/**
+ * Whether `subscriptions` holds a web (RevenueCat Billing) subscription that
+ * may still renew: not expired, and not known to have stopped renewing.
+ */
+async function hasRenewingWebSubscription(service: SupabaseClient, userId: string): Promise<boolean> {
+  const { data, error } = await service
+    .from('subscriptions')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('store', 'rc_billing')
+    .neq('status', 'expired')
+    .or('will_renew.is.null,will_renew.eq.true')
+    .limit(1)
+  if (error) throw new Error(error.message)
+  return (data ?? []).length > 0
+}
+
 export function accountDeletionDeps(service: SupabaseClient): DeleteAccountDeps {
   const storage = supabaseAccountStorage(service)
   return {
+    cancelWebSubscriptions: (userId) =>
+      cancelWebSubscriptions(userId, {
+        hasRenewingWebSubscription: (id) => hasRenewingWebSubscription(service, id),
+      }),
     deleteRevenueCatCustomer: (userId) => deleteRevenueCatCustomer(userId),
     // Fresh lookups per call, so a retry never reuses a stale child list.
     deleteStorage: (userId) => deleteAccountStorage(userId, storage, supabaseAccountLookups(service)),

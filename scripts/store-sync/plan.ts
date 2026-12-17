@@ -23,6 +23,7 @@ import {
   type StoreMarket,
   type StorePeriod,
   type StoreProduct,
+  type StoreTrial,
 } from "../../lib/billing/store-catalog";
 import { groupDisplayName, storeListing } from "../../lib/billing/store-listing";
 import {
@@ -30,13 +31,19 @@ import {
   APPLE_MISSING_METADATA,
   APPLE_PURCHASE_OPTIONS,
   APPLE_TERRITORY,
+  APPLE_TRIAL_DURATION,
+  PLAY_TRIAL_OFFER_PREFIX,
+  RC_BILLING_APP_TYPE,
   RC_WEBHOOK_URL,
+  playDurationAsTrial,
+  playTrialOfferId,
   type AppleSubscription,
   type ConsoleKey,
   type Observed,
   type ObservedApple,
   type ObservedGoogle,
   type ObservedRevenueCat,
+  type PlayOffer,
   type RcApp,
   type RcProductRef,
   type Step,
@@ -301,6 +308,60 @@ function purchaseOptionsStep(
   };
 }
 
+const APPLE_TRIAL_NAME = Object.fromEntries(
+  Object.entries(APPLE_TRIAL_DURATION).map(([trial, apple]) => [apple, trial])
+) as Record<string, StoreTrial>;
+
+/**
+ * The free trial in each market territory. Apple runs one introductory offer
+ * per territory at a time and never changes a running offer's length, so the
+ * sync only ever adds the catalog's trial where none runs; ending one is a
+ * person's call in App Store Connect (nothing is ever ended here).
+ */
+export function appleTrialSteps(
+  product: SoldStoreProduct,
+  offers: readonly AppleSubscription["introOffers"][number][],
+  territories: readonly string[]
+): Omit<Step, "console" | "target">[] {
+  const steps: Omit<Step, "console" | "target">[] = [];
+  const wanted = product.freeTrial;
+  for (const territory of territories) {
+    const here = offers.filter((o) => o.territory === territory);
+    const describe = (o: (typeof here)[number]) => {
+      const trial = APPLE_TRIAL_NAME[o.duration];
+      return o.offerMode === "FREE_TRIAL"
+        ? `a ${trial ? TRIAL_NAME[trial] : o.duration} free trial`
+        : `a ${o.offerMode} introductory offer`;
+    };
+    if (!wanted) {
+      for (const o of here) {
+        steps.push({
+          status: "manual",
+          message: `${territory} has ${describe(o)} the catalog doesn't list: end it in App Store Connect (the subscription → Subscription Prices → Introductory Offers), or set freeTrial`,
+        });
+      }
+      continue;
+    }
+    const match = here.find(
+      (o) => o.offerMode === "FREE_TRIAL" && o.duration === APPLE_TRIAL_DURATION[wanted]
+    );
+    if (match) continue;
+    if (here.length > 0) {
+      steps.push({
+        status: "manual",
+        message: `${territory} has ${here.map(describe).join(" and ")}, and Apple runs one introductory offer at a time: end it in App Store Connect, then the sync adds the ${TRIAL_NAME[wanted]} free trial`,
+      });
+      continue;
+    }
+    steps.push({
+      status: "change",
+      message: `add a ${TRIAL_NAME[wanted]} free trial in ${territory}`,
+      action: { kind: "apple.introOffer.create", productId: product.id, territory, trial: wanted },
+    });
+  }
+  return steps;
+}
+
 function planAppleProduct(
   catalog: StoreCatalog,
   apple: ObservedApple,
@@ -466,6 +527,8 @@ function planAppleProduct(
     });
   }
 
+  for (const step of appleTrialSteps(product, observed?.introOffers ?? [], territories)) add(step);
+
   if (!observed?.hasReviewScreenshot) {
     if (product.reviewScreenshot) {
       add({
@@ -488,6 +551,79 @@ function planAppleProduct(
 }
 
 // ── Google ──────────────────────────────────────────────────────────────────
+
+/**
+ * The free-trial offer on a base plan. The sync's offers are named
+ * `free-trial-<length>` (playTrialOfferId); it creates and activates the
+ * catalog's one, and never deactivates anything: an old trial still running
+ * is a manual step. Offers with any other id are someone else's, left alone.
+ */
+export function playTrialSteps(
+  product: SoldStoreProduct,
+  offers: readonly PlayOffer[]
+): Omit<Step, "console" | "target">[] {
+  const steps: Omit<Step, "console" | "target">[] = [];
+  const wanted = product.freeTrial;
+  const wantedId = wanted ? playTrialOfferId(wanted) : null;
+  const where = `base plan "${product.playBasePlanId}"`;
+
+  for (const offer of offers) {
+    if (offer.offerId === wantedId) continue;
+    const ours = offer.offerId.startsWith(PLAY_TRIAL_OFFER_PREFIX);
+    if (ours && offer.state === "ACTIVE") {
+      steps.push({
+        status: "manual",
+        message: `offer "${offer.offerId}" on ${where} still gives a free trial the catalog ${wanted ? `replaced with ${TRIAL_NAME[wanted]}` : "no longer lists"}: deactivate it in Play Console (Monetize → Subscriptions → the product → the offer)`,
+      });
+    } else if (!ours) {
+      steps.push({
+        status: "extra",
+        message: `offer "${offer.offerId}" on ${where} (${offer.state}) isn't the sync's; left alone`,
+      });
+    }
+  }
+  if (!wanted || !wantedId) return steps;
+
+  const existing = offers.find((o) => o.offerId === wantedId);
+  if (existing && playDurationAsTrial(existing.freePhase) !== wanted) {
+    steps.push({
+      status: "blocker",
+      message: `offer "${wantedId}" on ${where} isn't a ${TRIAL_NAME[wanted]} free trial in every market: it was edited in Play Console. Fix or remove it there (Play keeps offer ids forever, so the sync won't reuse the id)`,
+    });
+    return steps;
+  }
+  if (!existing) {
+    steps.push({
+      status: "change",
+      message: `add a ${TRIAL_NAME[wanted]} free trial (offer "${wantedId}") on ${where}, for anyone who's never subscribed in the app`,
+      action: {
+        kind: "google.offer.create",
+        productId: product.id,
+        basePlanId: product.playBasePlanId,
+        offerId: wantedId,
+        trial: wanted,
+      },
+    });
+  }
+  if (!existing || existing.state === "DRAFT") {
+    steps.push({
+      status: "change",
+      message: `activate offer "${wantedId}"`,
+      action: {
+        kind: "google.offer.activate",
+        productId: product.id,
+        basePlanId: product.playBasePlanId,
+        offerId: wantedId,
+      },
+    });
+  } else if (existing.state === "INACTIVE") {
+    steps.push({
+      status: "manual",
+      message: `offer "${wantedId}" was deactivated in Play Console; reactivate it there if that was a mistake`,
+    });
+  }
+  return steps;
+}
 
 function planGoogle(catalog: StoreCatalog, google: ObservedGoogle): Step[] {
   const steps: Step[] = [];
@@ -587,6 +723,8 @@ function planGoogle(catalog: StoreCatalog, google: ObservedGoogle): Step[] {
         message: `base plan "${basePlan.basePlanId}" was deactivated in the console; reactivate it there if that was a mistake`,
       });
     }
+
+    for (const step of playTrialSteps(product, basePlan?.offers ?? [])) add(step);
   }
 
   for (const product of legacy(catalog)) {
@@ -622,7 +760,7 @@ export function rcStoreIdentifier(
   app: RcApp,
   basePlanIds: Map<string, string>
 ): string | null {
-  if (app.type === "app_store") return product.id;
+  if (app.type === "app_store" || app.type === RC_BILLING_APP_TYPE) return product.id;
   if (app.type === "play_store") {
     const basePlan =
       product.status === "legacy" ? basePlanIds.get(product.id) : product.playBasePlanId;
@@ -640,6 +778,89 @@ function rcDisplayName(id: string): string {
   return id;
 }
 
+const PERIOD_NAME: Record<StorePeriod, string> = { P1M: "1 month", P1Y: "1 year" };
+const TRIAL_NAME: Record<StoreTrial, string> = {
+  P3D: "3 days",
+  P1W: "1 week",
+  P2W: "2 weeks",
+  P1M: "1 month",
+};
+
+/**
+ * The project's one RevenueCat Billing app (web checkout on Stripe), with
+ * manual steps for what only the dashboard can set up. Null when there isn't
+ * exactly one: its products are then left out of the plan.
+ */
+function planWebApp(apps: readonly RcApp[], add: (s: Omit<Step, "console">) => void): RcApp | null {
+  const web = apps.filter((a) => a.type === RC_BILLING_APP_TYPE);
+  const target = RC_BILLING_APP_TYPE;
+  if (web.length === 0) {
+    add({
+      status: "manual",
+      target,
+      message:
+        "no RevenueCat Billing app (webBilling is on): add one in Project settings → Apps and connect Stripe (runbook step 12); web products are skipped until then",
+    });
+    return null;
+  }
+  if (web.length > 1) {
+    add({
+      status: "manual",
+      target,
+      message: `${web.length} RevenueCat Billing apps: keep one (the website configures with one public key); web products are skipped until then`,
+    });
+    return null;
+  }
+  const app = web[0] as RcApp;
+  if (app.credentialsConfigured === false) {
+    add({
+      status: "manual",
+      target,
+      message: "no Stripe account connected to the RevenueCat Billing app: connect it in the app's settings (runbook step 12)",
+    });
+  }
+  if (!app.supportEmail) {
+    add({
+      status: "manual",
+      target,
+      message: "the RevenueCat Billing app has no support email: set one (it's the reply-to on every receipt and renewal email)",
+    });
+  }
+  return app;
+}
+
+/** Everything a person types into RevenueCat to create a web product, since its API can't. */
+export function webProductToCreate(catalog: StoreCatalog, product: SoldStoreProduct): string {
+  const prices = catalog.markets.map((m) => priced(m, catalogPrice(product, m))).join(", ");
+  const trial = product.freeTrial
+    ? `free trial ${TRIAL_NAME[product.freeTrial]}, eligibility "Didn't have any subscription yet"`
+    : "no free trial";
+  return `create the RevenueCat Billing product by hand (RevenueCat's API can't): Product catalog → Products → + New → the RevenueCat Billing app; identifier "${product.id}", auto-renewing subscription, duration ${PERIOD_NAME[product.period]}, base price ${prices}, ${trial}, grace period on. Most settings are fixed once saved, so check them first. The next sync attaches it to the entitlement and offering`;
+}
+
+/** What the sync can check on an existing web product (RevenueCat reports its period, not its price or trial). */
+function webProductChecks(
+  product: SoldStoreProduct,
+  duration: string | null
+): Omit<Step, "console">[] {
+  const steps: Omit<Step, "console">[] = [];
+  if (duration && duration !== product.period) {
+    steps.push({
+      status: "blocker",
+      target: product.id,
+      message: `the RevenueCat Billing product renews every ${duration}, the catalog says ${product.period}. RevenueCat Billing can't change a product's period: archive it in RevenueCat and create it again as the plan describes`,
+    });
+  }
+  if (product.freeTrial) {
+    steps.push({
+      status: "info",
+      target: product.id,
+      message: `RevenueCat doesn't report a web product's trial: check "${product.id}" offers a ${TRIAL_NAME[product.freeTrial]} free trial in RevenueCat (a trial is fixed when the product is created)`,
+    });
+  }
+  return steps;
+}
+
 function planRevenueCat(
   catalog: StoreCatalog,
   rc: ObservedRevenueCat,
@@ -648,11 +869,13 @@ function planRevenueCat(
   const steps: Step[] = [];
   const add = (s: Omit<Step, "console">) => steps.push({ console: "revenuecat", ...s });
 
-  const storeApps = rc.apps.filter(
+  const nativeApps = rc.apps.filter(
     (a) => (a.type === "app_store" || a.type === "play_store") && a.storeId === catalog.appBundleId
   );
+  const webApp = catalog.webBilling ? planWebApp(rc.apps, add) : null;
+  const storeApps = webApp ? [...nativeApps, webApp] : nativeApps;
   for (const type of ["app_store", "play_store"] as const) {
-    const app = storeApps.find((a) => a.type === type);
+    const app = nativeApps.find((a) => a.type === type);
     if (!app) {
       add({
         status: "manual",
@@ -691,8 +914,21 @@ function planRevenueCat(
   );
 
   for (const { product, app, ref } of refs) {
-    if (productIdFor(ref)) continue;
+    const existing = rc.products.find(
+      (p) => p.appId === ref.appId && p.storeIdentifier === ref.storeIdentifier
+    );
+    if (existing) {
+      if (app.type === RC_BILLING_APP_TYPE && product.status !== "legacy") {
+        for (const step of webProductChecks(product, existing.duration ?? null)) add(step);
+      }
+      continue;
+    }
     if (product.status === "legacy") continue; // never created; Apple/Play report it missing
+    if (app.type === RC_BILLING_APP_TYPE) {
+      // RevenueCat's API refuses to create RevenueCat Billing products.
+      add({ status: "manual", target: product.id, message: webProductToCreate(catalog, product) });
+      continue;
+    }
     add({
       status: "change",
       target: product.id,
@@ -705,6 +941,13 @@ function planRevenueCat(
       },
     });
   }
+
+  // A web product that doesn't exist yet is created by hand (above), so this
+  // apply can't attach it: it joins the entitlement and offering on the first
+  // run after it exists.
+  const attachable = refs.filter(
+    ({ app, ref }) => app.type !== RC_BILLING_APP_TYPE || productIdFor(ref) !== null
+  );
 
   // Entitlements.
   for (const group of catalog.groups) {
@@ -722,7 +965,7 @@ function planRevenueCat(
         },
       });
     }
-    const wanted = refs.filter((r) => r.product.group === group.key);
+    const wanted = attachable.filter((r) => r.product.group === group.key);
     const missing = wanted.filter((r) => {
       const id = productIdFor(r.ref);
       if (r.product.status === "legacy" && !id) return false;
@@ -796,7 +1039,7 @@ function planRevenueCat(
           },
         });
       }
-      for (const { app, ref } of refs.filter((r) => r.product.id === product.id)) {
+      for (const { app, ref } of attachable.filter((r) => r.product.id === product.id)) {
         const id = productIdFor(ref);
         if (id && observedPkg?.productIds.includes(id)) continue;
         const sameApp = (observedPkg?.productIds ?? []).filter(

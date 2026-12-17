@@ -49,6 +49,7 @@
     "@capacitor/splash-screen": "^8.0.1",
     "@capacitor/status-bar": "^8.0.2",
     "@revenuecat/purchases-capacitor": "^13.8.0",
+    "@revenuecat/purchases-js": "^1.84.1",
     "@supabase/ssr": "^0.8.0",
     "@supabase/supabase-js": "^2.49.1",
     "bcryptjs": "^3.0.3",

@@ -218,10 +218,17 @@ export default function PrivacyPolicyPage() {
 
       <h3>Purchases</h3>
       <p>
-        When subscriptions launch, purchases will be handled by Apple (App Store) and Google (Google Play), and
-        subscription status by RevenueCat. Apple and Google process the payment; we never receive your card details.
-        RevenueCat receives purchase and subscription details linked to your {PRODUCT_NAME} account ID (not your name or
-        email), so your subscription works on every device you sign in to.
+        Purchases in the app are handled by Apple (App Store) and Google (Google Play), and subscription status by
+        RevenueCat. Apple and Google process the payment; we never receive your card details. RevenueCat receives
+        purchase and subscription details linked to your {PRODUCT_NAME} account ID, so your subscription works on every
+        device you sign in to.
+      </p>
+      <p>
+        If you subscribe on the {PRODUCT_NAME} website, the checkout is provided by RevenueCat and the payment is
+        processed by Stripe. They receive your email address (for receipts and to manage the subscription), your card
+        details and your billing address, which is used to work out sales tax. We never receive your full card details.
+        Stripe and RevenueCat keep payment records as tax and financial laws require, even after you delete your
+        account.
       </p>
 
       <h3>When the law requires it</h3>
@@ -273,7 +280,8 @@ export default function PrivacyPolicyPage() {
       <p>
         Sign in, open <strong>Parents → Account &amp; privacy → Delete account</strong>, and confirm. Deletion is
         immediate and can&apos;t be undone. Deleting your account doesn&apos;t cancel an App Store or Google Play
-        subscription: cancel that in your store&apos;s subscription settings. If you can&apos;t sign in, email us at{' '}
+        subscription: cancel that in your store&apos;s subscription settings. A subscription bought on the website is
+        cancelled for you when you delete your account. If you can&apos;t sign in, email us at{' '}
         <ContactEmail /> from your account&apos;s email address. More details:{' '}
         <Link href={LEGAL_PATHS.deleteAccount}>Delete your account</Link>.
       </p>

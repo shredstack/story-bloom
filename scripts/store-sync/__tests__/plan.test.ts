@@ -84,6 +84,7 @@ function inSync(c: StoreCatalog): Required<Observed> {
         availableInNewTerritories: false,
       },
       hasReviewScreenshot: true,
+      introOffers: [],
     })),
   };
   const google: ObservedGoogle = {
@@ -105,17 +106,30 @@ function inSync(c: StoreCatalog): Required<Observed> {
           prices: p.status === "legacy" ? { US: 4.99 } : { US: p.usd },
           availableRegions: ["US"],
           otherRegionsAvailable: false,
+          offers: [],
         },
       ],
     })),
   };
-  const apps = [
+  const apps: ObservedRevenueCat["apps"] = [
     { id: "ios", type: "app_store", storeId: c.appBundleId, credentialsConfigured: true },
     { id: "and", type: "play_store", storeId: c.appBundleId, credentialsConfigured: true },
+    ...(c.webBilling
+      ? [
+          {
+            id: "web",
+            type: "rc_billing",
+            storeId: null,
+            credentialsConfigured: true,
+            appName: "StoryBloom",
+            supportEmail: "help@example.com",
+          },
+        ]
+      : []),
   ];
   const rcId = (appId: string, pid: string) => `rc-${appId}-${pid}`;
   const storeIdentifier = (appId: string, p: (typeof c.products)[number]) =>
-    appId === "ios" ? p.id : `${p.id}:${p.status === "legacy" ? "legacy" : p.playBasePlanId}`;
+    appId === "and" ? `${p.id}:${p.status === "legacy" ? "legacy" : p.playBasePlanId}` : p.id;
   const revenuecat: ObservedRevenueCat = {
     apps,
     products: c.products.flatMap((p) =>
@@ -124,6 +138,7 @@ function inSync(c: StoreCatalog): Required<Observed> {
         appId: a.id,
         storeIdentifier: storeIdentifier(a.id, p),
         state: "active",
+        ...(a.type === "rc_billing" && p.status !== "legacy" ? { duration: p.period } : {}),
       }))
     ),
     entitlements: c.groups.map((g) => ({
@@ -651,6 +666,9 @@ describe("plan", () => {
     expect(of(steps, "manual").map((s) => s.message)).toEqual([
       expect.stringContaining("no review screenshot"),
       expect.stringContaining("no review screenshot"),
+      // RevenueCat's API can't create RevenueCat Billing (web) products.
+      expect.stringContaining(`identifier "${MONTHLY}"`),
+      expect.stringContaining(`identifier "${ANNUAL}"`),
     ]);
   });
 
@@ -658,5 +676,220 @@ describe("plan", () => {
     const c = catalog();
     const { google } = inSync(c);
     expect(plan(c, { google }).every((s) => s.console === "google")).toBe(true);
+  });
+});
+
+describe("web checkout (RevenueCat Billing, Phase 6)", () => {
+  const webSteps = (steps: Step[]) => steps.filter((s) => s.console === "revenuecat");
+
+  it("spells out a missing web product as a manual step, and attaches nothing for it yet", () => {
+    const c = catalog();
+    const observed = inSync(c);
+    observed.revenuecat.products = observed.revenuecat.products.filter(
+      (p) => !(p.appId === "web" && p.storeIdentifier === MONTHLY)
+    );
+    for (const e of observed.revenuecat.entitlements) {
+      e.productIds = e.productIds.filter((id) => id !== `rc-web-${MONTHLY}`);
+    }
+    for (const pkg of observed.revenuecat.offerings.flatMap((o) => o.packages)) {
+      pkg.productIds = pkg.productIds.filter((id) => id !== `rc-web-${MONTHLY}`);
+    }
+    const steps = webSteps(plan(c, observed));
+    const [manual, ...others] = find(steps, MONTHLY, "manual");
+    expect(others).toEqual([]);
+    expect(manual?.message).toContain(`identifier "${MONTHLY}"`);
+    expect(manual?.message).toContain("duration 1 month");
+    expect(manual?.message).toContain("base price 9.99 USD");
+    expect(manual?.message).toContain("no free trial");
+    // No create (the API refuses) and no attach of a product this apply can't make.
+    expect(steps.filter((s) => s.status === "change")).toEqual([]);
+    expect(hasDrift(steps)).toBe(false);
+  });
+
+  it("attaches an existing web product to the entitlement and its package", () => {
+    const c = catalog();
+    const observed = inSync(c);
+    for (const e of observed.revenuecat.entitlements) {
+      e.productIds = e.productIds.filter((id) => !id.startsWith("rc-web-"));
+    }
+    for (const pkg of observed.revenuecat.offerings.flatMap((o) => o.packages)) {
+      pkg.productIds = pkg.productIds.filter((id) => !id.startsWith("rc-web-"));
+    }
+    const steps = plan(c, observed);
+    const attachEntitlement = steps.find((s) => s.action?.kind === "rc.entitlement.attach");
+    expect(attachEntitlement?.action).toEqual({
+      kind: "rc.entitlement.attach",
+      lookupKey: "storybloom_premium",
+      storeIdentifiers: [
+        { appId: "web", storeIdentifier: MONTHLY },
+        { appId: "web", storeIdentifier: ANNUAL },
+      ],
+    });
+    const packageAttach = steps.filter((s) => s.action?.kind === "rc.package.attach");
+    expect(packageAttach.map((s) => s.action)).toEqual([
+      expect.objectContaining({ product: { appId: "web", storeIdentifier: MONTHLY }, replaces: [] }),
+      expect.objectContaining({ product: { appId: "web", storeIdentifier: ANNUAL }, replaces: [] }),
+    ]);
+  });
+
+  it("asks for a RevenueCat Billing app when there's none, and skips the web products", () => {
+    const c = catalog();
+    const observed = inSync(c);
+    observed.revenuecat.apps = observed.revenuecat.apps.filter((a) => a.type !== "rc_billing");
+    const steps = plan(c, observed);
+    expect(find(steps, "rc_billing", "manual")[0]?.message).toContain("no RevenueCat Billing app");
+    expect(steps.some((s) => s.message.includes("RevenueCat Billing product"))).toBe(false);
+  });
+
+  it("plans nothing for the web when webBilling is off", () => {
+    const c = catalog((x) => {
+      x.webBilling = false;
+    });
+    const observed = inSync(catalog());
+    const steps = plan(c, observed);
+    expect(steps.filter((s) => s.target === "rc_billing")).toEqual([]);
+    // The web products already there are someone else's now: reported, never detached.
+    expect(of(steps, "change")).toEqual([]);
+    expect(find(steps, "entitlement storybloom_premium", "extra").length).toBe(2);
+  });
+
+  it("asks for Stripe and a support email on the RevenueCat Billing app", () => {
+    const c = catalog();
+    const observed = inSync(c);
+    const web = observed.revenuecat.apps.find((a) => a.type === "rc_billing");
+    if (!web) throw new Error("fixture");
+    web.credentialsConfigured = false;
+    web.supportEmail = null;
+    const messages = find(plan(c, observed), "rc_billing", "manual").map((s) => s.message);
+    expect(messages).toEqual([
+      expect.stringContaining("no Stripe account connected"),
+      expect.stringContaining("no support email"),
+    ]);
+  });
+
+  it("blocks a web product that renews on the wrong period (RevenueCat can't change it)", () => {
+    const c = catalog();
+    const observed = inSync(c);
+    const web = observed.revenuecat.products.find(
+      (p) => p.appId === "web" && p.storeIdentifier === ANNUAL
+    );
+    if (!web) throw new Error("fixture");
+    web.duration = "P1M";
+    expect(find(plan(c, observed), ANNUAL, "blocker")[0]?.message).toContain(
+      "RevenueCat Billing can't change a product's period"
+    );
+  });
+
+  it("puts the trial in the web product's spec, and reminds that RevenueCat can't report it", () => {
+    const c = catalog((x) => {
+      product(x, MONTHLY).freeTrial = "P1W";
+    });
+    const observed = inSync(c);
+    const infos = find(plan(c, observed), MONTHLY, "info").map((s) => s.message);
+    expect(infos.some((m) => m.includes("1 week free trial in RevenueCat"))).toBe(true);
+    observed.revenuecat.products = observed.revenuecat.products.filter((p) => p.appId !== "web");
+    const manual = find(plan(c, observed), MONTHLY, "manual").map((s) => s.message);
+    expect(manual.join()).toContain("free trial 1 week");
+  });
+});
+
+describe("free trials (Phase 6)", () => {
+  const withTrial = (trial: SoldStoreProduct["freeTrial"]) =>
+    catalog((x) => {
+      for (const p of soldOf(x)) p.freeTrial = trial;
+    });
+
+  it("adds Apple's free-trial offer in each market, after the subscription exists", () => {
+    const c = withTrial("P1W");
+    const steps = plan(c, inSync(catalog()));
+    const offers = steps.filter((s) => s.action?.kind === "apple.introOffer.create");
+    expect(offers.map((s) => s.action)).toEqual([
+      { kind: "apple.introOffer.create", productId: MONTHLY, territory: "USA", trial: "P1W" },
+      { kind: "apple.introOffer.create", productId: ANNUAL, territory: "USA", trial: "P1W" },
+    ]);
+
+    const fresh = inSync(catalog());
+    fresh.apple.subscriptions = [];
+    const kinds = plan(c, fresh)
+      .filter((s) => s.target === MONTHLY && s.console === "apple" && s.action)
+      .map((s) => s.action?.kind);
+    expect(kinds.indexOf("apple.subscription.create")).toBeLessThan(
+      kinds.indexOf("apple.introOffer.create")
+    );
+  });
+
+  it("leaves Apple alone when the trial already runs, and never ends one itself", () => {
+    const c = withTrial("P1W");
+    const observed = inSync(c);
+    for (const s of observed.apple.subscriptions) {
+      s.introOffers = [
+        { id: `io-${s.productId}`, territory: "USA", offerMode: "FREE_TRIAL", duration: "ONE_WEEK", startDate: null },
+      ];
+    }
+    expect(plan(c, observed).filter((s) => s.console === "apple" && s.status !== "info")).toEqual([]);
+
+    // A different trial: Apple runs one at a time and can't change it, so a person ends it.
+    const twoWeeks = withTrial("P2W");
+    const manual = find(plan(twoWeeks, observed), MONTHLY, "manual");
+    expect(manual[0]?.message).toContain("a 1 week free trial");
+    expect(manual[0]?.message).toContain("then the sync adds the 2 weeks free trial");
+
+    // No trial in the catalog: the running one is reported, never ended.
+    const none = plan(catalog(), observed);
+    expect(find(none, MONTHLY, "manual")[0]?.message).toContain("the catalog doesn't list");
+    expect(none.some((s) => s.action?.kind.startsWith("apple.introOffer"))).toBe(false);
+  });
+
+  it("creates and activates Play's free-trial offer", () => {
+    const c = withTrial("P1W");
+    const steps = plan(c, inSync(catalog())).filter(
+      (s) => s.console === "google" && s.target === MONTHLY
+    );
+    expect(steps.map((s) => s.action)).toEqual([
+      {
+        kind: "google.offer.create",
+        productId: MONTHLY,
+        basePlanId: "monthly",
+        offerId: "free-trial-7d",
+        trial: "P1W",
+      },
+      { kind: "google.offer.activate", productId: MONTHLY, basePlanId: "monthly", offerId: "free-trial-7d" },
+    ]);
+  });
+
+  it("activates a draft trial offer, and accepts Play's week spelling", () => {
+    const c = withTrial("P1W");
+    const observed = inSync(c);
+    const bp = observed.google.subscriptions.find((s) => s.productId === MONTHLY)?.basePlans[0];
+    if (!bp) throw new Error("fixture");
+    bp.offers = [{ offerId: "free-trial-7d", state: "DRAFT", freePhase: "P1W" }];
+    const steps = plan(c, observed).filter((s) => s.console === "google" && s.target === MONTHLY);
+    expect(steps.map((s) => s.action?.kind)).toEqual(["google.offer.activate"]);
+    bp.offers = [{ offerId: "free-trial-7d", state: "ACTIVE", freePhase: "P7D" }];
+    expect(plan(c, observed).filter((s) => s.console === "google" && s.target === MONTHLY)).toEqual([]);
+  });
+
+  it("reports an old trial offer still running and leaves other offers alone", () => {
+    const c = withTrial("P2W");
+    const observed = inSync(c);
+    const bp = observed.google.subscriptions.find((s) => s.productId === MONTHLY)?.basePlans[0];
+    if (!bp) throw new Error("fixture");
+    bp.offers = [
+      { offerId: "free-trial-7d", state: "ACTIVE", freePhase: "P7D" },
+      { offerId: "winback-50", state: "ACTIVE", freePhase: null },
+    ];
+    const steps = plan(c, observed).filter((s) => s.console === "google" && s.target === MONTHLY);
+    expect(steps.map((s) => s.status)).toEqual(["manual", "extra", "change", "change"]);
+    expect(steps[0]?.message).toContain("replaced with 2 weeks");
+    expect(steps.some((s) => /deactivate/.test(s.action?.kind ?? ""))).toBe(false);
+  });
+
+  it("blocks a sync-named offer someone edited into something else", () => {
+    const c = withTrial("P1W");
+    const observed = inSync(c);
+    const bp = observed.google.subscriptions.find((s) => s.productId === MONTHLY)?.basePlans[0];
+    if (!bp) throw new Error("fixture");
+    bp.offers = [{ offerId: "free-trial-7d", state: "ACTIVE", freePhase: null }];
+    expect(find(plan(c, observed), MONTHLY, "blocker")[0]?.message).toContain("was edited in Play Console");
   });
 });

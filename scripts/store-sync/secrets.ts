@@ -9,8 +9,11 @@
  *   npm run store:secrets -- --apply plan, ask y/N, then:
  *     1. generate a webhook secret (32 random bytes, hex);
  *     2. set on Vercel production: REVENUECAT_WEBHOOK_SECRET (the secret),
- *        NEXT_PUBLIC_RC_IOS_API_KEY and NEXT_PUBLIC_RC_ANDROID_API_KEY (RevenueCat's
- *        public keys), REVENUECAT_SECRET_KEY (from REVENUECAT_SECRET_KEY_PATH, when set);
+ *        NEXT_PUBLIC_RC_IOS_API_KEY, NEXT_PUBLIC_RC_ANDROID_API_KEY and
+ *        NEXT_PUBLIC_RC_WEB_API_KEY (RevenueCat's public keys; the web one turns
+ *        the website's checkout on, Phase 6), REVENUECAT_PROJECT_ID,
+ *        REVENUECAT_SECRET_KEY (from REVENUECAT_SECRET_KEY_PATH, when set) and
+ *        REVENUECAT_SUBSCRIPTIONS_KEY (from REVENUECAT_SUBSCRIPTIONS_KEY_PATH, when set);
  *     3. redeploy production and wait until a deployment built after the writes serves it;
  *     4. prove the live webhook accepts the new secret (a malformed payload: 400, not 403);
  *     5. only then set the RevenueCat webhook's Authorization header to `Bearer <secret>`.
@@ -34,10 +37,11 @@ import {
   MissingCredentials,
   revenueCatCredentials,
   revenueCatSecretKeyFromFile,
+  revenueCatSubscriptionsKeyFromFile,
   vercelCredentials,
 } from "./credentials";
 import { HttpError, describeError, request } from "./http";
-import { RC_WEBHOOK_URL, type RcApp, type RcWebhook } from "./model";
+import { RC_BILLING_APP_TYPE, RC_WEBHOOK_URL, type RcApp, type RcWebhook } from "./model";
 import { readApps, readWebhooks, revenueCatClient, type RevenueCatClient } from "./revenuecat";
 import {
   cancelDeployment,
@@ -59,8 +63,22 @@ export const SECRET_VARS = {
   webhookSecret: "REVENUECAT_WEBHOOK_SECRET",
   iosKey: "NEXT_PUBLIC_RC_IOS_API_KEY",
   androidKey: "NEXT_PUBLIC_RC_ANDROID_API_KEY",
+  /** The RevenueCat Billing public key: setting it turns the website's checkout on. */
+  webKey: "NEXT_PUBLIC_RC_WEB_API_KEY",
+  /** Not secret; the account-deletion cancel call names the project. */
+  projectId: "REVENUECAT_PROJECT_ID",
   secretKey: "REVENUECAT_SECRET_KEY",
+  /** v2 key that cancels a web subscription on account deletion. */
+  subscriptionsKey: "REVENUECAT_SUBSCRIPTIONS_KEY",
 } as const;
+
+/** Variables that aren't secret: stored readable, so the plan can compare them. */
+const PUBLIC_VARS: ReadonlySet<string> = new Set([
+  SECRET_VARS.iosKey,
+  SECRET_VARS.androidKey,
+  SECRET_VARS.webKey,
+  SECRET_VARS.projectId,
+]);
 
 /** What a variable should hold, without the value for a secret. */
 export type WantedVar =
@@ -164,22 +182,35 @@ const publicKeysSchema = z
   })
   .passthrough();
 
-/** The production public SDK key of the app with this type and the catalog's bundle id. */
+/**
+ * The production public SDK key of the app with this type (and, for a store
+ * app, the catalog's bundle id). A RevenueCat Billing app has no bundle id: the
+ * project has one (store:sync reports a second as a manual step).
+ */
 async function publicKey(
   rc: RevenueCatClient,
   apps: readonly RcApp[],
-  type: "app_store" | "play_store",
+  type: "app_store" | "play_store" | typeof RC_BILLING_APP_TYPE,
   expectedPrefix: string
 ): Promise<string | null> {
-  const app = apps.find((a) => a.type === type && a.storeId === STORE_CATALOG.appBundleId);
-  if (!app) return null;
+  const matching = apps.filter(
+    (a) =>
+      a.type === type && (type === RC_BILLING_APP_TYPE || a.storeId === STORE_CATALOG.appBundleId)
+  );
+  if (matching.length !== 1) return null;
+  const app = matching[0] as RcApp;
   const keys = publicKeysSchema.parse(await rc(`/apps/${app.id}/public_api_keys`)).items;
   const key = keys.find((k) => k.environment === "production");
   if (!key) return null;
-  if (!key.key.startsWith(expectedPrefix)) {
-    throw new Error(`RevenueCat's ${type} public key doesn't start with ${expectedPrefix}`);
+  if (!isProductionKey(key.key, expectedPrefix)) {
+    throw new Error(`RevenueCat's ${type} production public key doesn't look like one (${expectedPrefix}…)`);
   }
   return key.key;
+}
+
+/** A production public key: the type's prefix, and never a sandbox (`…_sb_`) key. */
+export function isProductionKey(key: string, expectedPrefix: string): boolean {
+  return key.startsWith(expectedPrefix) && !key.startsWith(`${expectedPrefix}sb_`);
 }
 
 interface SecretsPlan {
@@ -191,7 +222,9 @@ interface SecretsPlan {
   redeployBlocker: string | null;
   steps: EnvStep[];
   secretKey: string | null;
-  publicKeys: { ios: string | null; android: string | null };
+  subscriptionsKey: string | null;
+  projectId: string;
+  publicKeys: { ios: string | null; android: string | null; web: string | null };
 }
 
 async function buildSecretsPlan(): Promise<SecretsPlan> {
@@ -206,14 +239,18 @@ async function buildSecretsPlan(): Promise<SecretsPlan> {
     listEnv(get, vercel.projectId),
     currentProduction(get, vercel.projectId),
   ]);
-  const [ios, android, redeployBlocker] = await Promise.all([
+  const [ios, android, web, redeployBlocker] = await Promise.all([
     publicKey(rc, apps, "app_store", "appl_"),
     publicKey(rc, apps, "play_store", "goog_"),
+    STORE_CATALOG.webBilling
+      ? publicKey(rc, apps, RC_BILLING_APP_TYPE, "rcb_")
+      : Promise.resolve(null),
     production.deploymentId
       ? productionRedeployBlocker(get, vercel.projectId, production.deploymentId)
       : Promise.resolve("Vercel reports no production deployment to redeploy from"),
   ]);
   const secretKey = revenueCatSecretKeyFromFile();
+  const subscriptionsKey = revenueCatSubscriptionsKeyFromFile();
 
   const exact = webhooks.filter((w) => w.url === RC_WEBHOOK_URL);
   const webhook = exact.length === 1 ? (exact[0] ?? null) : null;
@@ -224,7 +261,7 @@ async function buildSecretsPlan(): Promise<SecretsPlan> {
         ? `${exact.length} RevenueCat webhooks post to ${RC_WEBHOOK_URL}: keep one`
         : null;
 
-  const readable = [SECRET_VARS.iosKey, SECRET_VARS.androidKey]
+  const readable = [SECRET_VARS.iosKey, SECRET_VARS.androidKey, SECRET_VARS.webKey, SECRET_VARS.projectId]
     .map((key) => productionVar(vars, key))
     .filter((v): v is VercelEnvVar => v !== null && v.type !== "sensitive");
   const publicValues = new Map(
@@ -237,11 +274,19 @@ async function buildSecretsPlan(): Promise<SecretsPlan> {
     { key: SECRET_VARS.webhookSecret, kind: "secret", available: true },
     { key: SECRET_VARS.iosKey, kind: "public", value: ios },
     { key: SECRET_VARS.androidKey, kind: "public", value: android },
+    { key: SECRET_VARS.webKey, kind: "public", value: web },
+    { key: SECRET_VARS.projectId, kind: "public", value: projectId },
     {
       key: SECRET_VARS.secretKey,
       kind: "secret",
       available: secretKey !== null,
       unavailable: "REVENUECAT_SECRET_KEY_PATH is unset: left as it is",
+    },
+    {
+      key: SECRET_VARS.subscriptionsKey,
+      kind: "secret",
+      available: subscriptionsKey !== null,
+      unavailable: "REVENUECAT_SUBSCRIPTIONS_KEY_PATH is unset: left as it is",
     },
   ];
 
@@ -253,7 +298,9 @@ async function buildSecretsPlan(): Promise<SecretsPlan> {
     redeployBlocker,
     steps: planEnv(wanted, vars, publicValues),
     secretKey,
-    publicKeys: { ios, android },
+    subscriptionsKey,
+    projectId,
+    publicKeys: { ios, android, web },
   };
 }
 
@@ -382,7 +429,10 @@ async function apply(p: SecretsPlan): Promise<number> {
     [SECRET_VARS.webhookSecret]: secret,
     [SECRET_VARS.iosKey]: p.publicKeys.ios,
     [SECRET_VARS.androidKey]: p.publicKeys.android,
+    [SECRET_VARS.webKey]: p.publicKeys.web,
+    [SECRET_VARS.projectId]: p.projectId,
     [SECRET_VARS.secretKey]: p.secretKey,
+    [SECRET_VARS.subscriptionsKey]: p.subscriptionsKey,
   };
 
   let stage: Stage = "before-writes";
@@ -397,7 +447,7 @@ async function apply(p: SecretsPlan): Promise<number> {
       if (step.action === "update" && step.envId) {
         await withheldBody(updateEnv(get, vercel.projectId, step.envId, value));
       } else {
-        const type = step.key.startsWith("NEXT_PUBLIC_") ? "encrypted" : "sensitive";
+        const type = PUBLIC_VARS.has(step.key) ? "encrypted" : "sensitive";
         await withheldBody(createEnv(get, vercel.projectId, step.key, value, type));
       }
       console.log(`  ✓ ${step.action} ${step.key}`);

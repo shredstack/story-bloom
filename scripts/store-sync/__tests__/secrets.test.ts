@@ -3,6 +3,7 @@ import { applyRevenueCatAction, rcIdsFrom, type RevenueCatClient } from "../reve
 import { MissingCredentials, vercelCredentials } from "../credentials";
 import {
   SECRET_VARS,
+  isProductionKey,
   planEnv,
   prefix,
   probeLiveWebhook,
@@ -387,5 +388,14 @@ describe("rc.webhook.update", () => {
         },
       },
     ]);
+  });
+});
+
+describe("isProductionKey", () => {
+  it("takes the type's production key and never a sandbox one", () => {
+    expect(isProductionKey("rcb_live0123456789", "rcb_")).toBe(true);
+    expect(isProductionKey("rcb_sb_0123456789", "rcb_")).toBe(false);
+    expect(isProductionKey("appl_0123456789", "rcb_")).toBe(false);
+    expect(isProductionKey(IOS, "appl_")).toBe(true);
   });
 });

@@ -12,6 +12,10 @@ const USER = '11111111-1111-1111-1111-111111111111'
 
 function deps(overrides: Partial<DeleteAccountDeps> = {}, calls: string[] = []): DeleteAccountDeps {
   return {
+    cancelWebSubscriptions: vi.fn(async () => {
+      calls.push('web')
+      return { ok: true as const, status: 'none' as const }
+    }),
     deleteRevenueCatCustomer: vi.fn(async () => {
       calls.push('revenuecat')
       return { ok: true as const, status: 'deleted' as const }
@@ -54,12 +58,13 @@ describe('parseDeleteAccountBody', () => {
 })
 
 describe('deleteAccount', () => {
-  it('runs RevenueCat, then storage, then the auth user', async () => {
+  it('cancels web subscriptions, then runs RevenueCat, storage and the auth user', async () => {
     const calls: string[] = []
     const outcome = await deleteAccount(USER, deps({}, calls))
-    expect(calls).toEqual(['revenuecat', 'storage', 'auth'])
+    expect(calls).toEqual(['web', 'revenuecat', 'storage', 'auth'])
     expect(outcome).toEqual({
       ok: true,
+      webSubscriptionsCancelled: 0,
       revenueCat: 'deleted',
       storageRemoved: { 'word-audio': 2 },
       authUser: 'deleted',
@@ -86,7 +91,7 @@ describe('deleteAccount', () => {
       calls
     )
     const outcome = await deleteAccount(USER, d)
-    expect(calls).toEqual(['revenuecat'])
+    expect(calls).toEqual(['web', 'revenuecat'])
     expect(d.deleteStorage).not.toHaveBeenCalled()
     expect(d.deleteAuthUser).not.toHaveBeenCalled()
     expect(outcome).toEqual({ ok: false, step: 'revenuecat', retryable: true, detail: 'http 503' })
@@ -156,6 +161,7 @@ describe('deleteAccount', () => {
     let authDeleted = 0
     let rcCalls = 0
     const d: DeleteAccountDeps = {
+      cancelWebSubscriptions: async () => ({ ok: true, status: 'none' }),
       // The first call deletes; the retry gets RevenueCat's 404.
       deleteRevenueCatCustomer: async () => ({ ok: true, status: rcCalls++ === 0 ? 'deleted' : 'not_found' }),
       deleteStorage: (userId) => deleteAccountStorage(userId, storage, lookups),
@@ -183,12 +189,13 @@ describe('deleteAccount', () => {
     await deleteAccount(USER, deps({ log: (event, fields) => lines.push({ event, fields }) }))
     expect(lines.map((l) => l.event)).toEqual([
       'account_delete_started',
+      'account_delete_web_subscriptions',
       'account_delete_revenuecat',
       'account_delete_storage',
       'account_delete_finished',
     ])
     for (const { fields } of lines) {
-      expect(Object.keys(fields).every((k) => ['userId', 'status', 'removed', 'authUser', 'ms', 'totalMs'].includes(k))).toBe(
+      expect(Object.keys(fields).every((k) => ['userId', 'status', 'removed', 'authUser', 'cancelled', 'ms', 'totalMs'].includes(k))).toBe(
         true
       )
     }
@@ -238,10 +245,50 @@ describe('deleteAccount', () => {
   })
 })
 
+describe('deleteAccount: web subscriptions (Phase 6)', () => {
+  it('cancels web subscriptions first, and reports how many', async () => {
+    const calls: string[] = []
+    const outcome = await deleteAccount(
+      USER,
+      deps(
+        {
+          cancelWebSubscriptions: vi.fn(async () => {
+            calls.push('web')
+            return { ok: true as const, status: 'cancelled' as const, cancelled: 1 }
+          }),
+        },
+        calls
+      )
+    )
+    expect(calls[0]).toBe('web')
+    expect(outcome).toMatchObject({ ok: true, webSubscriptionsCancelled: 1 })
+  })
+
+  it('deletes nothing when a web subscription could not be cancelled', async () => {
+    const calls: string[] = []
+    for (const cancel of [
+      async () => ({ ok: false as const, reason: 'error' as const, httpStatus: 503, message: 'down' }),
+      async () => ({ ok: false as const, reason: 'not_configured' as const, message: 'no key' }),
+      async () => {
+        throw new Error('boom')
+      },
+    ]) {
+      const outcome = await deleteAccount(USER, deps({ cancelWebSubscriptions: vi.fn(cancel) }, calls))
+      expect(outcome).toMatchObject({ ok: false, step: 'web_subscription' })
+      const { status, body } = deleteOutcomeResponse(outcome)
+      expect(status).toBe(502)
+      expect(body.error).toBe('web_subscription_cancel_failed')
+      expect(String(body.message)).toMatch(/nothing was deleted/)
+    }
+    expect(calls).toEqual([])
+  })
+})
+
 describe('deleteOutcomeResponse', () => {
   it('answers 200 with the store-subscription reminder on success', () => {
     const { status, body } = deleteOutcomeResponse({
       ok: true,
+      webSubscriptionsCancelled: 0,
       revenueCat: 'skipped',
       storageRemoved: {},
       authUser: 'deleted',

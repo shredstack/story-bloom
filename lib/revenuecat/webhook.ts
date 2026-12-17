@@ -88,7 +88,9 @@ export function parseWebhookBody(body: unknown): WebhookEvent | null {
     nonUuidIds: unique.length - userIds.length,
     entitlementIds,
     productId: optStr(e.product_id),
-    store: optStr(e.store),
+    // Events say APP_STORE / RC_BILLING; subscriber snapshots, and so the
+    // `subscriptions` table, say app_store / rc_billing. One spelling.
+    store: optStr(e.store)?.toLowerCase() ?? null,
     purchasedAtMs: optNum(e.purchased_at_ms),
     expirationAtMs: optNum(e.expiration_at_ms),
   }

@@ -6,13 +6,14 @@
  */
 import { z } from "zod";
 import { requestJson } from "./http";
-import type {
-  Action,
-  ObservedRevenueCat,
-  RcApp,
-  RcPackage,
-  RcProductRef,
-  RcWebhook,
+import {
+  RC_BILLING_APP_TYPE,
+  type Action,
+  type ObservedRevenueCat,
+  type RcApp,
+  type RcPackage,
+  type RcProductRef,
+  type RcWebhook,
 } from "./model";
 
 export const RC_BASE = "https://api.revenuecat.com/v2";
@@ -53,6 +54,17 @@ const appSchema = z
       })
       .passthrough()
       .optional(),
+    rc_billing: z
+      .object({
+        stripe_account_id: z.string().nullable().optional(),
+        app_name: z.string().nullable().optional(),
+        support_email: z.string().nullable().optional(),
+        // Deprecated names for the last two; read in case an older app still has only these.
+        seller_company_name: z.string().nullable().optional(),
+        seller_company_support_email: z.string().nullable().optional(),
+      })
+      .passthrough()
+      .optional(),
   })
   .passthrough();
 
@@ -68,11 +80,25 @@ function credentialsConfigured(app: RcAppBody): boolean | null {
   if (app.type === "play_store") {
     return app.play_store?.play_service_account_credentials_configured === true;
   }
+  if (app.type === RC_BILLING_APP_TYPE) {
+    // RevenueCat Billing charges through the connected Stripe account.
+    return !!app.rc_billing?.stripe_account_id;
+  }
   return null;
 }
 
 const productSchema = z
-  .object({ id: z.string(), app_id: z.string(), store_identifier: z.string(), state: z.string() })
+  .object({
+    id: z.string(),
+    app_id: z.string(),
+    store_identifier: z.string(),
+    state: z.string(),
+    subscription: z
+      .object({ duration: z.string().nullable().optional() })
+      .passthrough()
+      .nullable()
+      .optional(),
+  })
   .passthrough();
 
 const entitlementSchema = z
@@ -148,6 +174,13 @@ export async function readApps(get: RevenueCatClient): Promise<RcApp[]> {
     type: a.type,
     storeId: a.app_store?.bundle_id ?? a.play_store?.package_name ?? null,
     credentialsConfigured: credentialsConfigured(a),
+    ...(a.type === RC_BILLING_APP_TYPE
+      ? {
+          appName: a.rc_billing?.app_name ?? a.rc_billing?.seller_company_name ?? null,
+          supportEmail:
+            a.rc_billing?.support_email ?? a.rc_billing?.seller_company_support_email ?? null,
+        }
+      : {}),
   }));
 }
 
@@ -188,6 +221,7 @@ export async function readRevenueCat(get: RevenueCatClient): Promise<ObservedRev
       appId: p.app_id,
       storeIdentifier: p.store_identifier,
       state: p.state,
+      duration: p.subscription?.duration ?? null,
     })),
     entitlements: await Promise.all(
       entitlements.map(async (e) => ({

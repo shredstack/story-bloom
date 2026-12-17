@@ -226,7 +226,7 @@ export default function ProtectedLayoutClient({ user, initialChildren, children:
               guards the Android back button, locks orientation during games. */}
           <NativeShellProvider immersive={immersive} />
           {/* Access summary, RevenueCat, and the one paywall sheet. */}
-          <BillingProvider userId={user.id}>
+          <BillingProvider userId={user.id} email={user.email ?? null}>
             <div className="min-h-screen flex flex-col">
               {!immersive && (
                 <Header

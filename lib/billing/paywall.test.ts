@@ -5,7 +5,9 @@ import {
   featureLock,
   freeStoriesLeft,
   isFairUseCap,
+  manageInstructions,
   manageSubscriptionUrl,
+  managedHere,
   parseAccessSummary,
   paywallActive,
   paywallCopy,
@@ -127,7 +129,25 @@ describe('copy and links', () => {
     expect(manageSubscriptionUrl('android')).toMatch(/play\.google\.com/)
     expect(manageSubscriptionUrl('web')).toBeNull()
     expect(storeLabel('app_store')).toBe('the App Store')
+    expect(storeLabel('rc_billing')).toBe('the StoryBloom website')
     expect(storeLabel('promotional')).toBeNull()
+  })
+
+  it('manages a subscription only where it was bought (Phase 6 adds the website)', () => {
+    expect(managedHere('app_store', 'ios')).toBe(true)
+    expect(managedHere('play_store', 'android')).toBe(true)
+    expect(managedHere('rc_billing', 'web')).toBe(true)
+    expect(managedHere('rc_billing', 'ios')).toBe(false)
+    expect(managedHere('app_store', 'web')).toBe(false)
+    expect(managedHere(undefined, 'web')).toBe(false)
+  })
+
+  it('tells an app user where a web subscription is managed, in words with no link', () => {
+    const words = manageInstructions('rc_billing')
+    expect(words).toMatch(/website/)
+    expect(words).not.toMatch(/https?:|\.net|\.com/)
+    expect(manageInstructions('play_store')).toMatch(/Google Play/)
+    expect(manageInstructions('app_store')).toMatch(/iPhone or iPad/)
   })
 })
 

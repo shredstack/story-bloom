@@ -4,6 +4,8 @@
 // advice: have it reviewed, and fill in the placeholders in lib/legal.ts.
 // Prices aren't printed here on purpose: the store shows the current price
 // at purchase (and the paywall's SubscriptionTerms will, in Phase 4).
+// Phase 6 adds website purchases, where we are the seller (Stripe, via
+// RevenueCat Billing); keep that list in step with SubscriptionTerms' WebTerms.
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ContactEmail } from '@/components/legal/ContactEmail'
@@ -41,7 +43,10 @@ export default function TermsOfUsePage() {
         playing the games requires {PREMIUM_NAME}, an auto-renewing subscription. Stories you&apos;ve already saved stay
         readable either way.
       </p>
-      <p>{PREMIUM_NAME} is offered as a monthly and an annual subscription. When you subscribe in the app:</p>
+      <p>
+        {PREMIUM_NAME} is offered as a monthly and an annual subscription, in the {PRODUCT_NAME} app (through the App
+        Store or Google Play) and on the {PRODUCT_NAME} website. When you subscribe in the app:
+      </p>
       <ul>
         <li>
           Payment is charged to your Apple ID (App Store) or Google account (Google Play) when you confirm the purchase.
@@ -64,8 +69,8 @@ export default function TermsOfUsePage() {
           Cancelling stops the next renewal; you keep {PREMIUM_NAME} until the end of the period you paid for.
         </li>
         <li>
-          <strong>Deleting your {PRODUCT_NAME} account does not cancel your subscription.</strong> Cancel it in your
-          store account settings.
+          <strong>Deleting your {PRODUCT_NAME} account does not cancel an App Store or Google Play subscription.</strong>{' '}
+          Cancel it in your store account settings.
         </li>
         <li>
           Payments, refunds and billing problems are handled by Apple or Google under their terms. We can&apos;t issue
@@ -79,6 +84,37 @@ export default function TermsOfUsePage() {
           If we change the price, Apple or Google will tell you before it applies to you and, where required, ask you to
           agree to it first.
         </li>
+      </ul>
+      <p>When you subscribe on the {PRODUCT_NAME} website:</p>
+      <ul>
+        <li>
+          {LEGAL_ENTITY} is the seller. Your card is charged when you confirm the purchase, through our payment
+          processor, Stripe; we never see your full card details. The price and length of the subscription are shown
+          before you buy, and sales tax is added where it applies.
+        </li>
+        <li>
+          <strong>
+            Your subscription renews automatically for the same period (one month or one year) until you cancel.
+          </strong>{' '}
+          Your card is charged for each renewal at the start of the new period, at the then-current price.
+        </li>
+        <li>
+          You can cancel at any time in <strong>Parents → Subscription → Manage subscription</strong>, or from the link
+          in any receipt email. Cancelling stops the next renewal; you keep {PREMIUM_NAME} until the end of the period
+          you paid for.
+        </li>
+        <li>
+          If an offer includes a free trial, you won&apos;t be charged until it ends, and you can cancel before then
+          without paying. Each account can use a free trial once.
+        </li>
+        <li>
+          Payments already made aren&apos;t refundable, except where the law requires it or where we decide otherwise.
+          If something went wrong, contact us at <ContactEmail /> and we&apos;ll help.
+        </li>
+        <li>
+          <strong>Deleting your {PRODUCT_NAME} account cancels a website subscription</strong>, so it won&apos;t renew.
+        </li>
+        <li>If we change the price, we&apos;ll email you before the new price applies to your next renewal.</li>
       </ul>
 
       <h2>3. Fair use</h2>
