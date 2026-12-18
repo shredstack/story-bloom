@@ -3,7 +3,12 @@
  * `plan()` computes from it. Everything here is plain data so `plan()` stays
  * pure and testable without a network.
  */
-import type { MarketPrices, StoreMarket, StorePeriod } from "../../lib/billing/store-catalog";
+import type {
+  MarketPrices,
+  StoreMarket,
+  StorePeriod,
+  StoreTrial,
+} from "../../lib/billing/store-catalog";
 
 /** A live price per market; null where none is set. */
 export type LivePrices = Record<StoreMarket, number | null>;
@@ -58,6 +63,30 @@ export const APPLE_EDITABLE_VERSION_STATES = new Set([
   "DEVELOPER_REJECTED",
 ]);
 
+/** Apple's introductory-offer lengths for the catalog's free trials. */
+export const APPLE_TRIAL_DURATION: Record<StoreTrial, string> = {
+  P3D: "THREE_DAYS",
+  P1W: "ONE_WEEK",
+  P2W: "TWO_WEEKS",
+  P1M: "ONE_MONTH",
+};
+
+/**
+ * One of a subscription's introductory offers that hasn't ended (the adapter
+ * drops expired ones, so `plan()` stays free of the clock).
+ */
+export interface AppleIntroOffer {
+  id: string;
+  /** Apple territory id, e.g. `USA`. */
+  territory: string;
+  /** `FREE_TRIAL`, `PAY_AS_YOU_GO` or `PAY_UP_FRONT`. */
+  offerMode: string;
+  /** Apple's duration enum, e.g. `ONE_WEEK`. */
+  duration: string;
+  /** Null = already running. */
+  startDate: string | null;
+}
+
 export interface AppleSubscription {
   id: string;
   productId: string;
@@ -86,6 +115,8 @@ export interface AppleSubscription {
   /** Where it can be bought (Apple territory ids), and whether new territories open by themselves. */
   availability: { id: string; territories: string[]; availableInNewTerritories: boolean } | null;
   hasReviewScreenshot: boolean;
+  /** Introductory offers that haven't ended. */
+  introOffers: AppleIntroOffer[];
 }
 
 export interface AppleGroup {
@@ -106,6 +137,43 @@ export interface ObservedApple {
 
 // ── Google Play ─────────────────────────────────────────────────────────────
 
+/** Play's ISO 8601 spelling of each catalog trial (Play counts weeks in days). */
+export const PLAY_TRIAL_DURATION: Record<StoreTrial, string> = {
+  P3D: "P3D",
+  P1W: "P7D",
+  P2W: "P14D",
+  P1M: "P1M",
+};
+
+/** A Play duration as the catalog's trial, when it is one; null otherwise. */
+export function playDurationAsTrial(duration: string | null): StoreTrial | null {
+  if (!duration) return null;
+  const normal = duration === "P1W" ? "P7D" : duration === "P2W" ? "P14D" : duration;
+  const match = (Object.entries(PLAY_TRIAL_DURATION) as [StoreTrial, string][]).find(
+    ([, play]) => play === normal
+  );
+  return match ? match[0] : null;
+}
+
+/**
+ * The offer id the sync gives a free trial of `trial` (lower-case, as Play
+ * requires). Offers with this prefix are the sync's; any other is left alone.
+ */
+export const PLAY_TRIAL_OFFER_PREFIX = "free-trial-";
+export function playTrialOfferId(trial: StoreTrial): string {
+  return `${PLAY_TRIAL_OFFER_PREFIX}${PLAY_TRIAL_DURATION[trial].slice(1).toLowerCase()}`;
+}
+
+export interface PlayOffer {
+  offerId: string;
+  state: "DRAFT" | "ACTIVE" | "INACTIVE" | string;
+  /**
+   * The free first phase's duration as Play spells it, when the offer starts
+   * with a free phase in every catalog market; null for any other offer.
+   */
+  freePhase: string | null;
+}
+
 export interface PlayBasePlan {
   basePlanId: string;
   state: "DRAFT" | "ACTIVE" | "INACTIVE" | string;
@@ -115,6 +183,8 @@ export interface PlayBasePlan {
   availableRegions: string[];
   /** Whether Play's "other regions" (any region it adds later) are open to new subscribers. */
   otherRegionsAvailable: boolean;
+  /** The base plan's offers (free trials and any others). */
+  offers: PlayOffer[];
 }
 
 export interface PlaySubscription {
@@ -129,17 +199,25 @@ export interface ObservedGoogle {
 
 // ── RevenueCat ──────────────────────────────────────────────────────────────
 
+/** RevenueCat's app type for RevenueCat Billing (web checkout on Stripe). */
+export const RC_BILLING_APP_TYPE = "rc_billing";
+
 export interface RcApp {
   id: string;
   type: string;
-  /** App Store bundle id or Play package name. */
+  /** App Store bundle id or Play package name. Null for a RevenueCat Billing app. */
   storeId: string | null;
   /**
    * Whether RevenueCat holds the store credentials it needs to validate
    * purchases (App Store: the In-App Purchase key and the App Store Connect API
-   * key; Play: the service-account JSON). Null for other app types.
+   * key; Play: the service-account JSON; RevenueCat Billing: a connected Stripe
+   * account). Null for other app types.
    */
   credentialsConfigured: boolean | null;
+  /** RevenueCat Billing only: the name on checkout, receipts and emails. */
+  appName?: string | null;
+  /** RevenueCat Billing only: the reply-to address on its customer emails. */
+  supportEmail?: string | null;
 }
 
 /** RevenueCat never returns a webhook's `authorization_header`, so it isn't here. */
@@ -162,6 +240,11 @@ export interface RcProduct {
   appId: string;
   storeIdentifier: string;
   state: string;
+  /**
+   * The subscription period (ISO 8601) when RevenueCat reports one (it does
+   * for RevenueCat Billing products); null when it doesn't.
+   */
+  duration?: string | null;
 }
 
 export interface RcEntitlement {
@@ -252,6 +335,8 @@ export type Action =
    */
   | { kind: "apple.price.fillTerritories"; productId: string; usdPrice: number }
   | { kind: "apple.screenshot.upload"; productId: string; path: string }
+  /** A free-trial introductory offer in one territory, starting now, with no end date. */
+  | { kind: "apple.introOffer.create"; productId: string; territory: string; trial: StoreTrial }
   // Google
   | {
       kind: "google.subscription.upsert";
@@ -264,6 +349,18 @@ export type Action =
       listings: { languageCode: string; title: string; description: string }[];
     }
   | { kind: "google.basePlan.activate"; productId: string; basePlanId: string }
+  /**
+   * A free-trial offer on the base plan, in the catalog's markets, for anyone
+   * who has never subscribed to anything in the app. Created as a draft.
+   */
+  | {
+      kind: "google.offer.create";
+      productId: string;
+      basePlanId: string;
+      offerId: string;
+      trial: StoreTrial;
+    }
+  | { kind: "google.offer.activate"; productId: string; basePlanId: string; offerId: string }
   // RevenueCat
   | {
       kind: "rc.product.create";

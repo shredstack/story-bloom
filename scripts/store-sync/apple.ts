@@ -6,7 +6,7 @@
  * through `/v2/subscriptionLocalizations`, listed at
  * `/v1/subscriptionVersions/{id}/localizations`), and availability is
  * `subscriptionPlanAvailabilities` (`subscriptionAvailabilities` is deprecated).
- * Only the catalog's markets (USA, CAN) are sold, at the catalog's prices.
+ * Only the catalog's markets (the USA today) are sold, at the catalog's prices.
  * Every other territory gets Apple's equivalent of the US price, because Apple
  * won't review a subscription with any territory unpriced; availability keeps
  * those prices from ever being charged.
@@ -18,7 +18,9 @@ import {
   APPLE_EDITABLE_VERSION_STATES,
   APPLE_PURCHASE_OPTIONS,
   APPLE_TERRITORY,
+  APPLE_TRIAL_DURATION,
   type Action,
+  type AppleIntroOffer,
   type LivePrices,
   type AppleGroup,
   type AppleSubscription,
@@ -128,6 +130,46 @@ const pricesPageSchema = page(priceSchema).extend({
 });
 
 const singleSchema = z.object({ data: z.object({ id: z.string() }).passthrough().nullable() });
+
+const introOfferSchema = z.object({
+  id: z.string(),
+  attributes: z
+    .object({
+      startDate: z.string().nullable().optional(),
+      endDate: z.string().nullable().optional(),
+      duration: z.string().nullable().optional(),
+      offerMode: z.string().nullable().optional(),
+    })
+    .passthrough(),
+  relationships: z
+    .object({ territory: z.object({ data: ref.nullable() }).optional() })
+    .passthrough()
+    .optional(),
+});
+
+/**
+ * Introductory offers that haven't ended by `today` (YYYY-MM-DD): running now
+ * or scheduled. An ended offer is history, and Apple lets a new one start.
+ */
+export function liveIntroOffers(
+  offers: z.infer<typeof introOfferSchema>[],
+  today: string
+): AppleIntroOffer[] {
+  return offers.flatMap((o) => {
+    const territory = o.relationships?.territory?.data?.id;
+    const end = o.attributes.endDate ?? null;
+    if (!territory || (end !== null && end < today)) return [];
+    return [
+      {
+        id: o.id,
+        territory,
+        offerMode: o.attributes.offerMode ?? "",
+        duration: o.attributes.duration ?? "",
+        startDate: o.attributes.startDate ?? null,
+      },
+    ];
+  });
+}
 
 /** Follow `links.next` until the collection is exhausted. */
 export async function allPages<T extends z.ZodTypeAny>(
@@ -281,7 +323,7 @@ async function readSubscription(
   sub: z.infer<typeof subscriptionSchema>,
   groupId: string
 ): Promise<AppleSubscription> {
-  const [versions, localizations, prices, pricedTerritories, availability, screenshot] =
+  const [versions, localizations, prices, pricedTerritories, availability, screenshot, offers] =
     await Promise.all([
       allPages(get, `/v1/subscriptions/${sub.id}/versions?limit=50`, versionSchema),
       allPages(
@@ -294,6 +336,11 @@ async function readSubscription(
       readAvailability(get, sub.id),
       get(`/v1/subscriptions/${sub.id}/appStoreReviewScreenshot`).then((b) =>
         singleSchema.parse(b)
+      ),
+      allPages(
+        get,
+        `/v1/subscriptions/${sub.id}/introductoryOffers?include=territory&fields[territories]=currency&limit=200`,
+        introOfferSchema
       ),
     ]);
   const latest = [...versions].sort((a, b) => b.attributes.version - a.attributes.version)[0];
@@ -318,6 +365,7 @@ async function readSubscription(
     pricedTerritories,
     availability,
     hasReviewScreenshot: screenshot.data !== null,
+    introOffers: liveIntroOffers(offers, new Date().toISOString().slice(0, 10)),
   };
 }
 
@@ -825,6 +873,27 @@ export async function applyAppleAction(
       return;
     case "apple.screenshot.upload":
       await uploadScreenshot(get, sub(action.productId), action.path);
+      return;
+    case "apple.introOffer.create":
+      // A free trial takes no price point. No start or end date: it runs from
+      // approval until someone ends it in App Store Connect.
+      await get(`/v1/subscriptionIntroductoryOffers`, {
+        method: "POST",
+        json: {
+          data: {
+            type: "subscriptionIntroductoryOffers",
+            attributes: {
+              duration: APPLE_TRIAL_DURATION[action.trial],
+              offerMode: "FREE_TRIAL",
+              numberOfPeriods: 1,
+            },
+            relationships: {
+              subscription: rel("subscriptions", sub(action.productId)),
+              territory: rel("territories", action.territory),
+            },
+          },
+        },
+      });
       return;
     default:
       throw new Error(`Apple apply can't handle ${action.kind}`);

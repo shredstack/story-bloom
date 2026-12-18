@@ -1,6 +1,7 @@
 /**
  * "Deleting your account doesn't cancel your store subscription", with where
- * to cancel. Plain text, no outbound links: it also renders in the parent
+ * to cancel. Web (RevenueCat Billing) subscriptions are the exception: we sell
+ * those, so deleteAccount() cancels them first (spec Phase 6). Plain text, no outbound links: it also renders in the parent
  * area, and outbound links there would need a parental gate.
  */
 export function StoreSubscriptionNotice({ className = '' }: { className?: string }) {
@@ -18,6 +19,10 @@ export function StoreSubscriptionNotice({ className = '' }: { className?: string
           <strong>Android:</strong> Google Play → Profile → Payments &amp; subscriptions → Subscriptions
         </li>
       </ul>
+      <p className="!mb-0 !mt-2">
+        A subscription bought on the StoryBloom website is different: deleting your account cancels it for you, and it
+        won&apos;t renew.
+      </p>
     </div>
   )
 }

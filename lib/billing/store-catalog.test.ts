@@ -88,6 +88,11 @@ describe('the shipped catalog', () => {
     expect([monthly.playBasePlanId, annual.playBasePlanId]).toEqual(['monthly', 'annual'])
   })
 
+  it('has no free trial (the 3 free stories are the trial) and also sells on the web (Phase 6)', () => {
+    expect(STORE_CATALOG.products.map((p) => (p.status === 'legacy' ? null : p.freeTrial))).toEqual([null, null])
+    expect(STORE_CATALOG.webBilling).toBe(true)
+  })
+
   it('reads a market price through MARKET_PRICE', () => {
     expect(marketPrice(soldProduct(PRODUCT_IDS.annual), 'US')).toBe(69.99)
   })
@@ -302,6 +307,31 @@ describe('rules', () => {
         product(c, PRODUCT_IDS.monthly).playBasePlanId = 'Monthly_Plan'
       }),
       /playBasePlanId/
+    )
+  })
+
+  it('accepts a free trial every store offers, and nothing else', () => {
+    expect(() =>
+      parseStoreCatalog(
+        catalogWith((c) => {
+          product(c, PRODUCT_IDS.monthly).freeTrial = 'P1W'
+        })
+      )
+    ).not.toThrow()
+    expectInvalid(
+      catalogWith((c) => {
+        ;(product(c, PRODUCT_IDS.monthly) as { freeTrial: string }).freeTrial = 'P5D'
+      }),
+      /freeTrial/
+    )
+  })
+
+  it('requires the web channel to be stated', () => {
+    expectInvalid(
+      catalogWith((c) => {
+        delete (c as Partial<StoreCatalog>).webBilling
+      }),
+      /webBilling/
     )
   })
 

@@ -302,6 +302,24 @@ export function revenueCatSecretKeyFromFile(): string | null {
   return key;
 }
 
+/**
+ * The RevenueCat v2 secret key production uses to cancel a web (RevenueCat
+ * Billing) subscription when its account is deleted (lib/revenuecat/webSubscriptions.ts).
+ * Permission: Customer information → Subscriptions, read & write; nothing else.
+ * Read from the file `REVENUECAT_SUBSCRIPTIONS_KEY_PATH` names; null when unset.
+ */
+export function revenueCatSubscriptionsKeyFromFile(): string | null {
+  const path = env("REVENUECAT_SUBSCRIPTIONS_KEY_PATH");
+  if (!path) return null;
+  const key = readKeyFile(path, "RevenueCat subscriptions key").trim();
+  if (!key.startsWith("sk_")) {
+    throw new Error(
+      "The file REVENUECAT_SUBSCRIPTIONS_KEY_PATH names doesn't hold a secret (sk_) key"
+    );
+  }
+  return key;
+}
+
 // ── Vercel (npm run store:secrets only) ─────────────────────────────────────
 
 export interface VercelCredentials {

@@ -50,6 +50,16 @@ export function marketPrice(prices: MarketPrices, market: StoreMarket): number {
 export type StorePeriod = 'P1M' | 'P1Y'
 
 /**
+ * A free trial's length (ISO 8601), the same in every store. Only the lengths
+ * Apple, Play and RevenueCat Billing all offer. Each store gives a trial once
+ * per customer: Apple per subscription group, Play per app (the sync targets
+ * the offer at "any subscription in the app"), RevenueCat Billing per its
+ * product's eligibility setting.
+ */
+export const STORE_TRIALS = ['P3D', 'P1W', 'P2W', 'P1M'] as const
+export type StoreTrial = (typeof STORE_TRIALS)[number]
+
+/**
  * - `draft`: nobody pays yet; the sync sets and changes the price freely.
  * - `for_sale`: on sale; a price change needs `priceChange: { from }` naming today's live price.
  * - `legacy`: sold before, kept for its subscribers; never created, edited, priced or offered.
@@ -82,6 +92,14 @@ export interface SoldStoreProduct extends StoreProductBase, MarketPrices {
   /** Repo path of the App Review screenshot; null until one is added (the plan lists it as missing). */
   reviewScreenshot: string | null
   /**
+   * A free trial for new subscribers, or null for none (decision: no trial at
+   * launch; the 3 free stories are the trial). Setting one is a catalog edit:
+   * the sync creates Apple's introductory offer and Play's offer in each
+   * market. RevenueCat Billing (web) fixes a product's trial when the product
+   * is created, so changing it there means a new web product (the plan says so).
+   */
+  freeTrial: StoreTrial | null
+  /**
    * Required on a `for_sale` product whose price changes: today's live prices,
    * so a stale acknowledgement can't slip through. Remove after merge.
    */
@@ -112,6 +130,15 @@ export interface StoreCatalog {
   appBundleId: string
   locales: readonly StoreLocale[]
   markets: readonly StoreMarket[]
+  /**
+   * Also sell on the website, through RevenueCat Billing (Stripe; spec Phase 6).
+   * The web products use the same ids, prices and trial as the app's. True
+   * makes the sync plan them (RevenueCat's API can't create them, so creating
+   * one is a manual step it spells out) and attach them to the entitlement and
+   * the offering. The website only shows a checkout once
+   * NEXT_PUBLIC_RC_WEB_API_KEY is set, so this can be true before then.
+   */
+  webBilling: boolean
   groups: StoreGroup[]
   products: StoreProduct[]
   offerings: StoreOffering[]
@@ -131,7 +158,8 @@ function sold(
   group: StoreGroupKey,
   period: StorePeriod,
   price: MarketPrices,
-  rank: number
+  rank: number,
+  freeTrial: StoreTrial | null = null
 ): SoldStoreProduct {
   return {
     id,
@@ -142,6 +170,7 @@ function sold(
     rank,
     playBasePlanId: period === 'P1M' ? 'monthly' : 'annual',
     reviewScreenshot: REVIEW_SCREENSHOTS[group],
+    freeTrial,
   }
 }
 
@@ -149,6 +178,7 @@ export const STORE_CATALOG: StoreCatalog = {
   appBundleId: 'com.shredstack.storybloom',
   locales: STORE_LOCALES,
   markets: STORE_MARKETS,
+  webBilling: true,
   groups: [{ key: 'premium', appleReferenceName: 'StoryBloom Premium', entitlement: ENTITLEMENT_ID }],
   products: [
     sold(PRODUCT_IDS.monthly, 'premium', 'P1M', { usd: 9.99 }, 1),

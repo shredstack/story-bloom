@@ -6,10 +6,16 @@ import { GrownUpPrompt } from '@/components/games/GrownUpPrompt'
 import { BRAND } from '@/lib/brand'
 import { isFairUseCap, paywallCopy } from '@/lib/billing/paywall'
 import type { PaywallRequest } from '@/lib/billing/paywallEvents'
+import {
+  offerLine,
+  offersTrial,
+  purchaseLabel,
+  type BillingPeriod,
+  type PremiumOffer,
+} from '@/lib/billing/premiumOffer'
 import { APP_STORE_SEARCH_HINT, APP_STORE_URL, PLAY_STORE_URL } from '@/lib/billing/storeLinks'
 import { useGrownUpUnlock } from '@/lib/hooks/useGrownUpUnlock'
 import { usePlatform } from '@/lib/native/usePlatform'
-import { getPremiumPrices, type BillingPeriod } from '@/lib/revenuecat/purchase'
 import { useBilling } from './BillingProvider'
 import { SubscriptionTerms } from './SubscriptionTerms'
 
@@ -17,7 +23,6 @@ type Step = 'kid' | 'gate' | 'parent'
 
 /** Surfaces whose own UI already asked for a grown-up. */
 const SKIPS_KID_STEP: ReadonlySet<PaywallRequest['surface']> = new Set(['settings', 'game'])
-type Prices = Record<BillingPeriod, string | null> | null
 
 /**
  * The one paywall, opened through BillingProvider (never mounted twice).
@@ -29,10 +34,14 @@ type Prices = Record<BillingPeriod, string | null> | null
  *    without one), required before any purchase UI or outbound link (App
  *    Store Review Guidelines 1.3 / 5.1.4). Skipped when the PIN was already
  *    entered this session.
- * 3. `parent`: in the app, the store's own prices, Subscribe, Restore and the
- *    3.1.2 terms. On the web, "subscribe in the app" (spec D4: no web
- *    purchasing in v1). The IAP UI never renders on the web and the web copy
- *    never renders in the app (Guideline 3.1.1): this file is the one branch.
+ * 3. `parent`: in the app, the store's own prices and trials, Subscribe,
+ *    Restore and the 3.1.2 terms. On the website with web checkout configured
+ *    (spec Phase 6), the same offer sold through RevenueCat Billing (Stripe),
+ *    with the web terms. On the website without it, "subscribe in the app"
+ *    (the v1 behaviour, spec D4). The app never shows the web checkout or a
+ *    link to it (Guideline 3.1.1; Play's payments policy), and the website
+ *    never shows the app's in-app purchase: BillingProvider picks the channel,
+ *    and this file is the one branch.
  *
  * A fair-use cap (a subscriber's daily or monthly limit) has nothing to buy:
  * it stops at step 1 with the message.
@@ -69,9 +78,12 @@ export function PaywallSheet({ request, onClose }: { request: PaywallRequest; on
 
   if (step === 'gate') return <GrownUpPrompt unlock={unlock} purpose="see subscription options" />
 
+  // RevenueCat's web checkout opens its own full-page dialog: step aside while it's up.
+  const checkoutOpen = !isNative && billing.busy
+
   return (
     <div
-      className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+      className={`fixed inset-0 z-40 flex items-end justify-center bg-black/60 sm:items-center sm:p-4 ${checkoutOpen ? 'hidden' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="paywall-title"
@@ -85,8 +97,8 @@ export function PaywallSheet({ request, onClose }: { request: PaywallRequest; on
             onGrownUp={() => setStep('gate')}
             onClose={onClose}
           />
-        ) : isNative ? (
-          <NativeOffer parentBody={copy.parentBody} platform={platform} onClose={onClose} />
+        ) : billing.canPurchaseHere ? (
+          <PurchaseOffer parentBody={copy.parentBody} platform={platform} isNative={isNative} onClose={onClose} />
         ) : (
           <WebOffer parentBody={copy.parentBody} onClose={onClose} />
         )}
@@ -151,30 +163,51 @@ function Perks() {
   )
 }
 
-function NativeOffer({ parentBody, platform, onClose }: { parentBody: string; platform: string; onClose: () => void }) {
+/**
+ * The offer where Premium can be bought: the App Store / Google Play in the
+ * app, RevenueCat Billing (Stripe) on the website. Prices and trials come from
+ * the store itself, never from the catalog.
+ */
+function PurchaseOffer({
+  parentBody,
+  platform,
+  isNative,
+  onClose,
+}: {
+  parentBody: string
+  platform: string
+  isNative: boolean
+  onClose: () => void
+}) {
   const billing = useBilling()
+  const { loadOffer } = billing
   const [period, setPeriod] = useState<BillingPeriod>('annual')
-  const [prices, setPrices] = useState<Prices | 'loading'>('loading')
+  const [offer, setOffer] = useState<PremiumOffer | null | 'loading'>('loading')
 
   useEffect(() => {
     let cancelled = false
-    getPremiumPrices()
-      .then((p) => !cancelled && setPrices(p))
+    loadOffer()
+      .then((o) => {
+        if (cancelled) return
+        setOffer(o)
+        // Annual is preselected; fall back to monthly when only monthly is on sale.
+        if (o && !o.annual && o.monthly) setPeriod('monthly')
+      })
       .catch((err: unknown) => {
-        console.warn('[billing] loading prices failed', err)
-        if (!cancelled) setPrices(null)
+        console.warn('[billing] loading the offer failed', err)
+        if (!cancelled) setOffer(null)
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [loadOffer])
 
   // Only the store's own price, in the buyer's currency: never a stand-in on
   // the button that charges them.
-  const priceOf = (p: BillingPeriod) => (prices && prices !== 'loading' ? prices[p] : null)
-  const unavailable = prices === null
+  const offerOf = (p: BillingPeriod) => (offer && offer !== 'loading' ? offer[p] : null)
+  const unavailable = offer === null || (offer !== 'loading' && !offer.monthly && !offer.annual)
   const label = (p: BillingPeriod) => (p === 'monthly' ? 'Monthly' : 'Yearly')
-  const per = (p: BillingPeriod) => (p === 'monthly' ? 'a month' : 'a year')
+  const selected = offerOf(period)
 
   return (
     <div>
@@ -185,28 +218,33 @@ function NativeOffer({ parentBody, platform, onClose }: { parentBody: string; pl
       <Perks />
 
       <div role="radiogroup" aria-label="Billing period" className="mb-4 grid grid-cols-2 gap-3">
-        {(['monthly', 'annual'] as const).map((p) => (
-          <button
-            key={p}
-            type="button"
-            role="radio"
-            aria-checked={period === p}
-            onClick={() => setPeriod(p)}
-            className={`min-h-[4.5rem] rounded-2xl border-2 px-3 py-2 text-center transition-colors ${
-              period === p ? 'border-primary-500 bg-primary-50' : 'border-gray-200 bg-white'
-            }`}
-          >
-            <span className="block font-semibold text-gray-800">{label(p)}</span>
-            <span className="block text-sm text-gray-600 tabular-nums">
-              {prices === 'loading' ? '…' : priceOf(p) ? `${priceOf(p)} ${per(p)}` : ''}
-            </span>
-          </button>
-        ))}
+        {(['monthly', 'annual'] as const).map((p) => {
+          const o = offerOf(p)
+          return (
+            <button
+              key={p}
+              type="button"
+              role="radio"
+              aria-checked={period === p}
+              disabled={offer !== 'loading' && !o}
+              onClick={() => setPeriod(p)}
+              className={`min-h-[4.5rem] rounded-2xl border-2 px-3 py-2 text-center transition-colors disabled:opacity-50 ${
+                period === p ? 'border-primary-500 bg-primary-50' : 'border-gray-200 bg-white'
+              }`}
+            >
+              <span className="block font-semibold text-gray-800">{label(p)}</span>
+              <span className="block text-sm text-gray-600 tabular-nums">
+                {offer === 'loading' ? '…' : o ? offerLine(p, o) : ''}
+              </span>
+            </button>
+          )
+        })}
       </div>
 
       {unavailable && (
         <p className="mb-4 text-sm text-gray-600">
-          {BRAND.premiumName} can&apos;t be bought on this device right now. Please try again in a little while.
+          {BRAND.premiumName} can&apos;t be bought {isNative ? 'on this device' : 'here'} right now. Please try again
+          in a little while.
         </p>
       )}
 
@@ -214,16 +252,23 @@ function NativeOffer({ parentBody, platform, onClose }: { parentBody: string; pl
         className="mb-2 h-auto min-h-12 w-full whitespace-normal py-3"
         size="lg"
         loading={billing.busy}
-        disabled={unavailable || prices === 'loading'}
+        disabled={unavailable || offer === 'loading' || !selected}
         onClick={() => void billing.purchase(period)}
       >
-        {[`Subscribe ${label(period).toLowerCase()}`, priceOf(period)].filter(Boolean).join(' · ')}
+        {purchaseLabel(period, selected)}
       </Button>
-      <Button className="mb-4 w-full" variant="ghost" disabled={billing.busy} onClick={() => void billing.restore()}>
-        Restore purchases
-      </Button>
+      {isNative ? (
+        <Button className="mb-4 w-full" variant="ghost" disabled={billing.busy} onClick={() => void billing.restore()}>
+          Restore purchases
+        </Button>
+      ) : (
+        <p className="mb-4 text-center text-xs text-gray-500">
+          Sales tax is added at checkout where it applies. Already subscribed in the {BRAND.productName} app? That
+          covers this account here too: reload this page.
+        </p>
+      )}
 
-      <SubscriptionTerms platform={platform} />
+      <SubscriptionTerms platform={platform} trial={offer !== 'loading' && offersTrial(offer)} />
       <Button className="mt-4 w-full" variant="outline" onClick={onClose}>
         Not now
       </Button>

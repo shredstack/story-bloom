@@ -235,4 +235,10 @@ describe('parseWebhookBody', () => {
   it('accepts the single entitlement_id form', () => {
     expect(parseWebhookBody({ event: { entitlement_id: 'storybloom_premium' } })?.entitlementIds).toEqual(['storybloom_premium'])
   })
+
+  it('spells the store as subscriber snapshots do (rc_billing, app_store)', () => {
+    expect(parseWebhookBody({ event: { store: 'RC_BILLING' } })?.store).toBe('rc_billing')
+    expect(parseWebhookBody({ event: { store: 'APP_STORE' } })?.store).toBe('app_store')
+    expect(parseWebhookBody({ event: {} })?.store).toBeNull()
+  })
 })

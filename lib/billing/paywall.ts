@@ -149,8 +149,36 @@ export function storeLabel(store: string | undefined): string | null {
       return 'the App Store'
     case 'play_store':
       return 'Google Play'
+    case 'rc_billing':
+      return 'the StoryBloom website'
     default:
       return null
+  }
+}
+
+/**
+ * Whether the subscription can be managed from where the parent is: the
+ * App Store from iOS, Google Play from Android, RevenueCat's customer portal
+ * from the website. Anywhere else, Settings says where instead (no link).
+ */
+export function managedHere(store: string | undefined, platform: 'ios' | 'android' | 'web' | string): boolean {
+  return (
+    (platform === 'ios' && (store === 'app_store' || store === 'mac_app_store')) ||
+    (platform === 'android' && store === 'play_store') ||
+    (platform === 'web' && store === 'rc_billing')
+  )
+}
+
+/** Where to manage a subscription bought in `store`, in words (no link). */
+export function manageInstructions(store: string | undefined): string {
+  switch (store) {
+    case 'play_store':
+      return 'Manage or cancel it in Google Play: Profile → Payments & subscriptions → Subscriptions.'
+    case 'rc_billing':
+      // Never a link from the app to the web: only where it's managed, in words.
+      return 'You subscribed on the StoryBloom website. Manage or cancel it there (Parents → Subscription), or from the link in any receipt email.'
+    default:
+      return 'Manage or cancel it on your iPhone or iPad: Settings → your name → Subscriptions.'
   }
 }
 

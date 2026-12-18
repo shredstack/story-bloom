@@ -57,14 +57,19 @@ export function safeRedirectPath(redirectTo: string | undefined): string {
 }
 
 /**
- * Drop the RevenueCat native identity so the next parent signed in on a shared
- * iPad doesn't inherit Premium. A no-op on the web and in a binary without the
- * plugin (lib/revenuecat/client.ts gates on the plugin, not on the platform).
- * Imported lazily so the web bundle's sign-out path and the node tests never
- * load the native SDK.
+ * Drop the RevenueCat identity so the next parent signed in on a shared iPad
+ * (or browser) doesn't inherit Premium: the native SDK's (a no-op on the web
+ * and in a binary without the plugin; lib/revenuecat/client.ts gates on the
+ * plugin, not on the platform) and the website's (lib/revenuecat/web.ts; the
+ * hard navigation afterwards drops it too). Imported lazily so the sign-out
+ * path and the node tests never load either SDK.
  */
 export async function logOutPurchases(): Promise<void> {
-  const { logoutRevenueCat } = await import('@/lib/revenuecat/client')
+  const [{ logoutRevenueCat }, { logoutWebBilling }] = await Promise.all([
+    import('@/lib/revenuecat/client'),
+    import('@/lib/revenuecat/web'),
+  ])
+  logoutWebBilling()
   await logoutRevenueCat()
 }
 

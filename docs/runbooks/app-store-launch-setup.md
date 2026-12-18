@@ -484,6 +484,82 @@ It shows the cost per saved story against the spec's $0.06, how many accounts *w
 
 ---
 
+## 12. Web checkout, free trials and more markets (Phase 6, after launch, optional)
+
+**Unblocks:** selling Premium on story-bloom.shredstack.net itself, not only in the app. The code is in (spec [Phase 6](../proposals/app-store-launch-and-subscriptions.md#phase-6-implementation-notes)). It stays off until production has `NEXT_PUBLIC_RC_WEB_API_KEY`: until then the website keeps sending parents to the app, exactly as at launch.
+
+On the web **we are the seller**, not Apple or Google: our name is on the receipt, we answer billing email, and we owe sales tax where we have nexus. Read spec D4 again before starting.
+
+### 12.1 Stripe
+
+1. [ ] Create (or reuse) the Stripe account for the business in `LEGAL_ENTITY`. Finish its activation: bank account, business details, statement descriptor (for example `STORYBLOOM`).
+2. [ ] Turn on **Stripe Tax** and add a registration for each state where you must collect (at least your home state). Stripe Tax shows where you're near a threshold. Prices in the catalog are tax-exclusive in the US: the tax is added at checkout, and the paywall and Terms say so.
+
+### 12.2 RevenueCat Billing app
+
+1. [ ] RevenueCat → Project settings → Apps → **+ New** → **RevenueCat Billing** (it may still be called Web Billing). Connect the Stripe account from 12.1.
+2. [ ] App name **StoryBloom**, support email = `CONTACT_EMAIL` (it's the reply-to on every receipt and renewal email), default currency **USD**, and turn on tax collection with Stripe Tax.
+3. [ ] Keep **one** RevenueCat Billing app. `store:sync` reports a second one, and skips the web products, until there's exactly one.
+
+### 12.3 Web products (by hand, once each)
+
+RevenueCat's API can't create RevenueCat Billing products, so the sync tells you exactly what to type:
+1. [ ] `npm run store:sync`. For each product it prints a `manual` step: identifier (the catalog id, for example `storybloom_premium_monthly`), duration, base price, trial and grace period.
+2. [ ] RevenueCat → Product catalog → Products → **+ New** → the RevenueCat Billing app, and enter them. **Most settings (duration, trial, grace period) can't be changed after saving**: check them before you save.
+3. [ ] `npm run store:sync:apply` (or merge a catalog PR) attaches both to the `storybloom_premium` entitlement and the offering's monthly and annual packages. The plan is then clean except for the `info` reminder when a product has a free trial (RevenueCat doesn't report a web product's trial, so the sync can't check it).
+
+### 12.4 Keys and production variables
+
+1. [ ] RevenueCat → Project settings → API keys → **+ New secret API key**, v2, named `StoryBloom subscriptions`, with **Customer information → Subscriptions: read & write** and nothing else. Save it to `~/.storybloom/keys/revenuecat-subscriptions-sk.txt`.
+2. [ ] In `.env.local`: `REVENUECAT_SUBSCRIPTIONS_KEY_PATH=~/.storybloom/keys/revenuecat-subscriptions-sk.txt` (plus the step 8 variables).
+3. [ ] `npm run store:secrets`, read the plan, then `npm run store:secrets -- --apply`. With the RevenueCat Billing app in place it also sets:
+
+| Variable | Value |
+|----------|-------|
+| `NEXT_PUBLIC_RC_WEB_API_KEY` | The RevenueCat Billing app's **production** public key, `rcb_…` (public). The sync refuses a sandbox key (`rcb_sb_…`). |
+| `REVENUECAT_PROJECT_ID` | `proj…` (public) |
+| `REVENUECAT_SUBSCRIPTIONS_KEY` | `sk_…` (sensitive, production only) |
+
+**Why the subscriptions key matters:** on the web nobody else stops the charges, so deleting an account first cancels its web subscriptions (they end at the end of the paid period, never renew, and nothing is refunded automatically). Without the key, an account whose web subscription may still renew can't be deleted: the parent is told to cancel it first in Parents → Subscription → Manage subscription. Accounts without a web subscription delete as before. `store:secrets` sets the web key and this key in one apply, so production never has one without the other.
+
+The moment production has `NEXT_PUBLIC_RC_WEB_API_KEY`, the website's paywall sells Premium. The native app never uses it (Apple 3.1.1 / Google Play payments policy): it keeps selling through the store, and never shows or links to web checkout.
+
+### 12.5 Test before production
+
+Do this on a **Vercel Preview** deployment of the branch, never on production:
+1. [ ] In RevenueCat, the RevenueCat Billing app → API keys: copy the **sandbox** key (`rcb_sb_…`).
+2. [ ] Vercel → Settings → Environment Variables, **Preview only**: `NEXT_PUBLIC_RC_WEB_API_KEY` = the sandbox key, `BILLING_ENFORCEMENT=on`, plus `REVENUECAT_SUBSCRIPTIONS_KEY` and `REVENUECAT_PROJECT_ID`. Redeploy the Preview.
+3. [ ] With a test account that has no comp and no subscription, and Stripe test cards (`4242 4242 4242 4242`, any future date, any CVC):
+   - [ ] Paywall → grown-up check: both plans show their price, with "Sales tax is added at checkout" under the button. Subscribe opens RevenueCat's checkout (the sheet hides behind it). Closing the checkout returns to the paywall with no error.
+   - [ ] Pay. The paywall closes and the story / game unlocks. RevenueCat → Customers shows the purchase with store RevenueCat Billing; the webhook wrote a `subscriptions` row with `store = 'rc_billing'`.
+   - [ ] Parents → Subscription says "StoryBloom website"; **Manage subscription** (behind the grown-up check) opens RevenueCat's customer portal. Cancel there: the row gets `will_renew = false` and access stays until the period ends.
+   - [ ] Subscribe again, then delete the account: deletion succeeds and RevenueCat shows the subscription cancelled.
+   - [ ] Sign in to the same account in the iOS app: Premium is active there too, and the app shows no web checkout and no link to it.
+   - [ ] A declined card (`4000 0000 0000 0002`) shows the checkout's own error and nothing unlocks.
+4. [ ] Remove the Preview-only variables when you're done.
+
+Then 12.4 for production, and buy one real monthly subscription with your own card as a smoke test (refund it from RevenueCat → the customer → the transaction).
+
+### 12.6 Free trials (any time, per product)
+
+1. [ ] In `lib/billing/store-catalog.ts`, give the product a trial: the last argument of `sold(...)`, one of `'P3D'`, `'P1W'`, `'P2W'`, `'P1M'`. Open a PR and read its Store catalog plan comment.
+2. [ ] Merging adds it in every store the sync can reach:
+   - **Apple:** an introductory offer (free trial) in each market territory. Apple runs one introductory offer at a time: the sync never ends one, it tells you to.
+   - **Google Play:** an offer `free-trial-<length>` on the base plan, for people who've never subscribed, activated. The sync never deactivates offers; it tells you which to deactivate.
+   - **Web:** the trial is fixed when a RevenueCat Billing product is created, so a web product that already exists can't gain one; the sync only reminds you to check. The website then simply sells without a trial: the paywall shows a trial only when the product really has one.
+3. [ ] The paywall shows the trial only where the store says this parent is eligible (on iOS, `checkTrialOrIntroductoryPriceEligibility`), with "then $X a year" next to it and a "Start free trial" button, and the terms under it say when the first charge happens.
+
+### 12.7 More markets (checklist)
+
+Markets are US-only today. Adding one is a small catalog change plus store paperwork:
+1. [ ] `lib/billing/store-catalog.ts`: add the market to `STORE_MARKETS`, its currency to `MARKET_PRICE`, a price field to `MarketPrices`, and a price for every product. The catalog schema and the store-sync tests catch a product left without a price. Decide whether the price includes tax: in the EU and UK, shoppers expect VAT-inclusive prices.
+2. [ ] Apple: the Paid Apps agreement's tax forms cover the region. Play: the country is in the app's countries. The sync prices the territory and sets availability.
+3. [ ] Web: register for tax in Stripe Tax (EU OSS, UK VAT) **before** selling there, and add the currency's price to each web product in RevenueCat.
+4. [ ] Legal: check the Terms' cancellation and refund wording against local consumer law (for example the EU's 14-day right of withdrawal), and have it reviewed.
+5. [ ] `npm run store:sync` until the plan is clean, then translate the listings if you want to.
+
+---
+
 ## When something goes wrong
 
 | Symptom | Likely cause | Fix |
@@ -500,6 +576,9 @@ It shows the cost per saved story against the spec's $0.06, how many accounts *w
 | Xcode Organizer upload fails with "Copy failed" (distribution log: `rsync: on remote machine: --extended-attributes: unknown option … [server=3.x]`) | Homebrew `rsync` is ahead of `/usr/bin` on `PATH`. Xcode's `/usr/bin/rsync` (openrsync) starts its other end by looking up `rsync` on `PATH` and gets the Homebrew one, which rejects `-E`. `npm run cap:open:ios` passes your shell's `PATH` to Xcode. | `brew uninstall rsync` (or `brew unlink rsync`), quit Xcode fully, reopen it, then Organizer → the existing archive → Distribute App. No new archive is needed. |
 | iOS CI: "maximum number of certificates" | CI dev certs piled up | `store:release:ios-prune-dev-certs` runs every release; revoke old "Created via API" certs by hand once |
 | Android CI signs with the debug key | `keystore.properties` not written | The job asserts `Config: release`; check the Secret Manager bindings in 5.4 |
+| Web paywall still says "subscribe in the app" | `NEXT_PUBLIC_RC_WEB_API_KEY` not set on that environment, or set after the build (it's baked in at build time) | Step 12.4, then redeploy |
+| Web paywall shows plans greyed out / "can't be bought here right now" | No RevenueCat Billing products in the offering, or the key is for another app | `npm run store:sync`; step 12.3 |
+| Account deletion fails with "couldn't cancel your StoryBloom web subscription" | `REVENUECAT_SUBSCRIPTIONS_KEY` / `REVENUECAT_PROJECT_ID` unset, or RevenueCat down | Step 12.4. Nothing was deleted; the parent can retry, or cancel in Manage subscription first |
 | Everyone suddenly locked out | Enforcement bug | Set `BILLING_ENFORCEMENT=shadow` in Vercel and redeploy. Nothing is lost; every block is logged. |
 | A new account says its free stories are used | It was made with the email of a deleted account (free-tier tombstone, Phase 5). Its `usage_events` rows have `meta.carried_over` | Working as intended. For goodwill, comp it, or delete its carried-over rows: `delete from usage_events where user_id = '<uuid>' and meta->>'carried_over' = 'true';` |
 | Play promotion refuses: "release notes are written for testers" | The closed-testing build's notes mention sandbox/test/beta | Bump with `npm run native:version`, rewrite the notes for families, merge, then promote the new build |

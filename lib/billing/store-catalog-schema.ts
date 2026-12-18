@@ -8,7 +8,13 @@
  */
 import { z } from 'zod'
 import { ENTITLEMENT_ID, OFFERING_ID } from './ids'
-import { STORE_LOCALES, STORE_MARKETS, type StoreCatalog, type StorePeriod } from './store-catalog'
+import {
+  STORE_LOCALES,
+  STORE_MARKETS,
+  STORE_TRIALS,
+  type StoreCatalog,
+  type StorePeriod,
+} from './store-catalog'
 import {
   APPLE_DESCRIPTION_MAX,
   APPLE_NAME_MAX,
@@ -47,6 +53,7 @@ const soldProduct = z
     rank: z.number().int().min(1),
     playBasePlanId: z.string().regex(BASE_PLAN_ID),
     reviewScreenshot: z.string().min(1).nullable(),
+    freeTrial: z.enum(STORE_TRIALS).nullable(),
     priceChange: z
       .object({ from: z.object(prices).strict() })
       .strict()
@@ -61,6 +68,7 @@ const catalogShape = z
     appBundleId: z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/),
     locales: z.array(z.enum(STORE_LOCALES)).min(1),
     markets: z.array(z.enum(STORE_MARKETS)).min(1),
+    webBilling: z.boolean(),
     groups: z
       .array(
         z
