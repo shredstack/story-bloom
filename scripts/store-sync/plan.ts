@@ -11,8 +11,11 @@
  *  - Products are sold in the catalog's markets only (the US), at the exact catalog price.
  *  - On Apple, every other territory gets a price once (Apple's equivalent of the US price),
  *    because Apple reviews nothing with a territory unpriced. Those prices are never changed.
+ *  - With `googlePlay: false` (the iOS-first launch), Google Play isn't planned at all, and
+ *    RevenueCat's Play Store app and its products are left exactly as they are.
  */
 import {
+  GOOGLE_PLAY_OFF,
   MARKET_PRICE,
   STORE_MARKETS,
   marketPrice,
@@ -869,12 +872,32 @@ function planRevenueCat(
   const steps: Step[] = [];
   const add = (s: Omit<Step, "console">) => steps.push({ console: "revenuecat", ...s });
 
+  const nativeTypes = catalog.googlePlay ? (["app_store", "play_store"] as const) : (["app_store"] as const);
   const nativeApps = rc.apps.filter(
-    (a) => (a.type === "app_store" || a.type === "play_store") && a.storeId === catalog.appBundleId
+    (a) =>
+      (nativeTypes as readonly string[]).includes(a.type) && a.storeId === catalog.appBundleId
   );
+  // Play off: a Play Store app made early (runbook 3.3) is dormant, not "extra".
+  // Its products stay where they are, and none of them is reported or attached.
+  const dormantAppIds = new Set(
+    catalog.googlePlay
+      ? []
+      : rc.apps
+          .filter((a) => a.type === "play_store" && a.storeId === catalog.appBundleId)
+          .map((a) => a.id)
+  );
+  if (dormantAppIds.size > 0) {
+    add({
+      status: "info",
+      target: "play_store",
+      message: `${GOOGLE_PLAY_OFF}: RevenueCat's Play Store app and its products are left as they are`,
+    });
+  }
+  const dormant = (productId: string) =>
+    dormantAppIds.has(rc.products.find((p) => p.id === productId)?.appId ?? "");
   const webApp = catalog.webBilling ? planWebApp(rc.apps, add) : null;
   const storeApps = webApp ? [...nativeApps, webApp] : nativeApps;
-  for (const type of ["app_store", "play_store"] as const) {
+  for (const type of nativeTypes) {
     const app = nativeApps.find((a) => a.type === type);
     if (!app) {
       add({
@@ -985,7 +1008,7 @@ function planRevenueCat(
     }
     const wantedIds = new Set(wanted.map((r) => productIdFor(r.ref)).filter(Boolean));
     for (const id of observed?.productIds ?? []) {
-      if (!wantedIds.has(id)) {
+      if (!wantedIds.has(id) && !dormant(id)) {
         const p = rc.products.find((x) => x.id === id);
         add({
           status: "extra",
@@ -1159,12 +1182,21 @@ function planWebhook(rc: ObservedRevenueCat): Step[] {
 
 // ── Entry ───────────────────────────────────────────────────────────────────
 
+/**
+ * Why the catalog leaves a console out of the sync entirely, or null when it's
+ * in. An off console is never read, so `--require all` doesn't make its
+ * missing keys a blocker: "all" means every console the catalog sells through.
+ */
+export function consoleOff(catalog: Pick<StoreCatalog, "googlePlay">, c: ConsoleKey): string | null {
+  return c === "google" && !catalog.googlePlay ? GOOGLE_PLAY_OFF : null;
+}
+
 export function plan(catalog: StoreCatalog, observed: Observed): Step[] {
   const steps: Step[] = [];
+  const google = catalog.googlePlay ? observed.google : undefined;
   if (observed.apple) steps.push(...planApple(catalog, observed.apple));
-  if (observed.google) steps.push(...planGoogle(catalog, observed.google));
-  if (observed.revenuecat)
-    steps.push(...planRevenueCat(catalog, observed.revenuecat, observed.google));
+  if (google) steps.push(...planGoogle(catalog, google));
+  if (observed.revenuecat) steps.push(...planRevenueCat(catalog, observed.revenuecat, google));
   return steps;
 }
 

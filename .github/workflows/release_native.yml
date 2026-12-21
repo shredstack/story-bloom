@@ -22,6 +22,12 @@ name: Release Native Apps
 # Until the GCP_* and ASC_RELEASE_* variables exist, every build job skips
 # cleanly. Every job also refuses any ref but main.
 #
+# iOS-FIRST (spec Phase 7): while lib/billing/store-catalog.ts has
+# `googlePlay: false`, `plan` reports Android as off, so the `android` job never
+# runs and `listing` writes the App Store listing only. Nothing here needs the
+# Play keystore or a Play app until the runbook's "Turning on Android"
+# checklist is done and a PR sets `googlePlay: true`.
+#
 # StoryBloom differs from Kivi in three places: `webDir` (out/) is gitignored,
 # so the jobs write the offline page with scripts/build-mobile.sh before
 # syncing; iOS uses Swift Package Manager (no CocoaPods, no .xcworkspace), and
@@ -80,6 +86,7 @@ jobs:
     env:
       GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
     outputs:
+      android_enabled: ${{ steps.plan.outputs.android_enabled }}
       android_needed: ${{ steps.plan.outputs.android_needed }}
       ios_needed: ${{ steps.plan.outputs.ios_needed }}
       android_code: ${{ steps.plan.outputs.android_code }}
@@ -596,6 +603,7 @@ jobs:
         env:
           CONFIGURED: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_RELEASE_SERVICE_ACCOUNT != '' && vars.GCP_PROJECT_ID != '' && vars.ASC_RELEASE_KEY_ID != '' && vars.ASC_RELEASE_ISSUER_ID != '' }}
           PLATFORM: ${{ inputs.platform || 'both' }}
+          ANDROID_ENABLED: ${{ needs.plan.outputs.android_enabled }}
           IOS_NEEDED: ${{ needs.plan.outputs.ios_needed }}
         run: |
           set -euo pipefail
@@ -607,7 +615,8 @@ jobs:
           fi
           android=false
           ios=false
-          if [ "$PLATFORM" != "ios" ]; then android=true; fi
+          # Google Play off in the catalog (iOS-first): no Play listing at all.
+          if [ "$PLATFORM" != "ios" ] && [ "$ANDROID_ENABLED" = "true" ]; then android=true; fi
           if [ "$PLATFORM" != "android" ] && [ "$IOS_NEEDED" != "true" ]; then ios=true; fi
           if [ "$android" = "true" ] && [ "$ios" = "true" ]; then platform=both
           elif [ "$android" = "true" ]; then platform=android

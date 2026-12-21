@@ -9,6 +9,10 @@
  * - `release`: after Apple approves, before flipping BILLING_ENFORCEMENT=on.
  *   Everything above, plus both products `for_sale`, APP_STORE_ID set, and a
  *   week of shadow data in production.
+ *
+ * Both stages also say which native stores the launch covers (spec Phase 7:
+ * iOS-first, Google Play off until `googlePlay: true`), and block a Google
+ * Play link on the web paywall that the catalog says isn't live.
  */
 import {
   isCompActive,
@@ -87,6 +91,10 @@ export interface RepoFacts {
   releaseNotesProblems: string[]
   reviewNotesProblems: string[]
   listingProblems: string[]
+  /** `googlePlay` in lib/billing/store-catalog.ts. */
+  googlePlay: boolean
+  /** `PLAY_STORE_LISTED` in lib/billing/storeLinks.ts: the web paywall links to Play. */
+  playStoreListed: boolean
 }
 
 const pass = (name: string, detail: string): CheckResult => ({ name, level: 'pass', detail })
@@ -153,10 +161,30 @@ export function repoChecks(f: RepoFacts, stage: LaunchStage): CheckResult[] {
     )
   }
 
+  results.push(googlePlayCheck(f))
   results.push(problems('Release notes', f.releaseNotesProblems, 'store-assets/release-notes/en-US.txt is valid'))
   results.push(problems('App Review notes', f.reviewNotesProblems, 'store-assets/app-review/notes.txt is valid'))
   results.push(problems('Store listing', f.listingProblems, 'store-assets/listing/en-US is valid'))
   return results
+}
+
+/** Which stores this launch covers, and whether the web paywall's Play link agrees. */
+function googlePlayCheck(f: RepoFacts): CheckResult {
+  const name = 'Google Play'
+  if (!f.googlePlay) {
+    return f.playStoreListed
+      ? fail(
+          name,
+          'PLAY_STORE_LISTED is true in lib/billing/storeLinks.ts, but googlePlay is false in lib/billing/store-catalog.ts: the web paywall would link to a Play listing nothing publishes.'
+        )
+      : pass(name, 'off: this launch is iOS only, and the web paywall offers the App Store only (runbook "Turning on Android" for later)')
+  }
+  return f.playStoreListed
+    ? pass(name, 'on, and the web paywall links to the Play listing')
+    : warn(
+        name,
+        'on, but PLAY_STORE_LISTED is false in lib/billing/storeLinks.ts, so the web paywall links to the App Store only. Set it once the app is live on Play production.'
+      )
 }
 
 // ---------------------------------------------------------------------------

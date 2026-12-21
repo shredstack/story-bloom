@@ -14,7 +14,9 @@ export interface Args {
   failOn: "drift" | "blockers";
   /**
    * Consoles that must be read. A missing credential for one of these is a
-   * blocker, not a skip, so a CI run can't pass without comparing it.
+   * blocker, not a skip, so a CI run can't pass without comparing it. A
+   * console the catalog turns off (Google with `googlePlay: false`) is never
+   * read, so listing it here changes nothing (`consoleOff` in plan.ts).
    */
   require: ConsoleKey[];
   apply: boolean;

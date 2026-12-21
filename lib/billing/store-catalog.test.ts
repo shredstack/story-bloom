@@ -5,6 +5,7 @@ import {
   STORE_CATALOG,
   catalogUsd,
   marketPrice,
+  nativePlatforms,
   soldProduct,
   type SoldStoreProduct,
   type StoreCatalog,
@@ -91,6 +92,12 @@ describe('the shipped catalog', () => {
   it('has no free trial (the 3 free stories are the trial) and also sells on the web (Phase 6)', () => {
     expect(STORE_CATALOG.products.map((p) => (p.status === 'legacy' ? null : p.freeTrial))).toEqual([null, null])
     expect(STORE_CATALOG.webBilling).toBe(true)
+  })
+
+  it('launches iOS-first: Google Play is off until the Android checklist is done (Phase 7)', () => {
+    expect(STORE_CATALOG.googlePlay).toBe(false)
+    expect(nativePlatforms()).toEqual(['ios'])
+    expect(nativePlatforms({ googlePlay: true })).toEqual(['android', 'ios'])
   })
 
   it('reads a market price through MARKET_PRICE', () => {
@@ -332,6 +339,15 @@ describe('rules', () => {
         delete (c as Partial<StoreCatalog>).webBilling
       }),
       /webBilling/
+    )
+  })
+
+  it('requires the Google Play switch to be stated', () => {
+    expectInvalid(
+      catalogWith((c) => {
+        delete (c as Partial<StoreCatalog>).googlePlay
+      }),
+      /googlePlay/
     )
   })
 

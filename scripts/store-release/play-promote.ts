@@ -28,6 +28,7 @@ import {
 } from "../store-sync/credentials";
 import { flagValue, run, summary } from "./cli";
 import { HELD_FOR_REVIEW_NOTE, playClient } from "./play";
+import { assertGooglePlayOn } from "./platforms";
 import {
   changeProduction,
   parseRolloutPercent,
@@ -57,6 +58,7 @@ function parseAction(argv: readonly string[]): ProductionAction {
 }
 
 async function main() {
+  assertGooglePlayOn("store:release:android:production");
   const argv = process.argv.slice(2);
   const action = parseAction(argv);
   const dryRun = argv.includes("--dry-run");

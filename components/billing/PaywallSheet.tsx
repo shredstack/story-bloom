@@ -302,14 +302,16 @@ function WebOffer({ parentBody, onClose }: { parentBody: string; onClose: () => 
               iPhone &amp; iPad: {APP_STORE_SEARCH_HINT}
             </p>
           )}
-          <a
-            href={PLAY_STORE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex-1 rounded-xl bg-gray-900 px-4 py-3 text-center text-sm font-semibold text-white"
-          >
-            Android: Google Play
-          </a>
+          {PLAY_STORE_URL && (
+            <a
+              href={PLAY_STORE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 rounded-xl bg-gray-900 px-4 py-3 text-center text-sm font-semibold text-white"
+            >
+              Android: Google Play
+            </a>
+          )}
         </div>
       </div>
 

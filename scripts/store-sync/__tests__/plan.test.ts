@@ -13,7 +13,14 @@ import {
   type ObservedRevenueCat,
   type Step,
 } from "../model";
-import { hasBlockers, hasDrift, nearestPricePoints, plan, priceDecision } from "../plan";
+import {
+  consoleOff,
+  hasBlockers,
+  hasDrift,
+  nearestPricePoints,
+  plan,
+  priceDecision,
+} from "../plan";
 
 const US_LADDER = [0.99, 1.99, 2.99, 7.99, 8.99, 9.99, 19.99, 59.99, 64.99, 69.99, 74.99, 99.99];
 const LADDERS = { US: US_LADDER };
@@ -23,8 +30,13 @@ const ALL_TERRITORIES = ["GBR", "JPN", "USA"];
 const MONTHLY = "storybloom_premium_monthly";
 const ANNUAL = "storybloom_premium_annual";
 
+/**
+ * The catalog with Google Play on, so these tests keep covering every store
+ * (the live catalog launches iOS-first: see "Google Play off" below).
+ */
 function catalog(edit?: (c: StoreCatalog) => void): StoreCatalog {
   const c = structuredClone(STORE_CATALOG) as StoreCatalog;
+  c.googlePlay = true;
   edit?.(c);
   return c;
 }
@@ -891,5 +903,73 @@ describe("free trials (Phase 6)", () => {
     if (!bp) throw new Error("fixture");
     bp.offers = [{ offerId: "free-trial-7d", state: "ACTIVE", freePhase: null }];
     expect(find(plan(c, observed), MONTHLY, "blocker")[0]?.message).toContain("was edited in Play Console");
+  });
+});
+
+describe("Google Play off (the iOS-first launch, Phase 7)", () => {
+  const playOff = () =>
+    catalog((x) => {
+      x.googlePlay = false;
+    });
+
+  it("leaves Google out of the sync: never read, so --require all can't block on it", () => {
+    expect(consoleOff(playOff(), "google")).toContain("googlePlay: false");
+    expect(consoleOff(playOff(), "apple")).toBeNull();
+    expect(consoleOff(playOff(), "revenuecat")).toBeNull();
+    expect(consoleOff(catalog(), "google")).toBeNull();
+  });
+
+  it("plans no Google step even when Play was read, and no drift for an untouched Play", () => {
+    const steps = plan(playOff(), { ...inSync(catalog()), google: { subscriptions: [] } });
+    expect(steps.filter((s) => s.console === "google")).toEqual([]);
+    expect(hasDrift(steps)).toBe(false);
+  });
+
+  it("leaves RevenueCat's Play Store app and its attached products alone, saying so once", () => {
+    const { apple, revenuecat } = inSync(catalog());
+    const steps = plan(playOff(), { apple, revenuecat });
+    expect(of(steps, "change")).toEqual([]);
+    expect(of(steps, "extra")).toEqual([]);
+    expect(find(steps, "play_store", "info")).toEqual([
+      expect.objectContaining({ message: expect.stringContaining("left as they are") }),
+    ]);
+  });
+
+  it("asks for no Play Store app in RevenueCat when there's none", () => {
+    const observed = inSync(catalog());
+    observed.revenuecat.apps = observed.revenuecat.apps.filter((a) => a.type !== "play_store");
+    observed.revenuecat.products = observed.revenuecat.products.filter((p) => p.appId !== "and");
+    const steps = plan(playOff(), { apple: observed.apple, revenuecat: observed.revenuecat });
+    expect(steps.filter((s) => s.target === "play_store")).toEqual([]);
+    expect(hasDrift(steps)).toBe(false);
+  });
+
+  it("on empty consoles creates and attaches only the App Store (and web) products", () => {
+    const c = playOff();
+    const fresh = inSync(c).revenuecat;
+    const steps = plan(c, {
+      apple: inSync(c).apple,
+      revenuecat: {
+        ...fresh,
+        apps: fresh.apps.filter((a) => a.type !== "play_store"),
+        products: [],
+        entitlements: [],
+        offerings: [],
+      },
+    });
+    const creates = steps.filter((s) => s.action?.kind === "rc.product.create");
+    expect(creates.map((s) => s.message)).toEqual([
+      `create app_store product "${MONTHLY}"`,
+      `create app_store product "${ANNUAL}"`,
+    ]);
+    const attached = JSON.stringify(steps.map((s) => s.action ?? null));
+    expect(attached).not.toContain(":monthly");
+    expect(attached).not.toContain('"appId":"and"');
+  });
+
+  it("turning Play on plans the Play side, as the PR that flips it will show", () => {
+    const observed = inSync(catalog());
+    const steps = plan(catalog(), { ...observed, google: { subscriptions: [] } });
+    expect(steps.some((s) => s.action?.kind === "google.subscription.upsert")).toBe(true);
   });
 });
