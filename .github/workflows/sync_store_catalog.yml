@@ -16,8 +16,10 @@ name: Sync Store Catalog
 # the Play account is keyless. The job signs in with GitHub's OIDC token
 # through Workload Identity Federation, and Google's attribute condition on the
 # `storybloom-catalog` provider admits only this repository, `refs/heads/main`
-# and this workflow file (runbook step 5.2). Every console must be read
-# (`--require all`). It also refuses any ref but main.
+# and this workflow file (runbook step 5.2). Every console the catalog sells
+# through must be read (`--require all`); with `googlePlay: false` (iOS-first,
+# spec Phase 7) Play is neither read nor written, so the catalog identity needs
+# no Play permissions yet. It also refuses any ref but main.
 #
 # NOT CONFIGURED YET: until runbook steps 5 and 6 set the six repository
 # variables below, a merge that touches the catalog SKIPS this job with a

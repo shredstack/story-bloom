@@ -22,6 +22,8 @@ const ready: RepoFacts = {
   releaseNotesProblems: [],
   reviewNotesProblems: [],
   listingProblems: [],
+  googlePlay: false,
+  playStoreListed: false,
 }
 const drafts = ready.products.map((p) => ({ ...p, status: 'draft' as const }))
 
@@ -89,6 +91,14 @@ describe('repoChecks', () => {
     expect(
       level(repoChecks({ ...ready, products: [{ ...ready.products[0]!, reviewScreenshot: null }] }, 'submit'), 'Review screenshot')
     ).toBe('fail')
+  })
+
+  it('reports an iOS-only launch, and blocks a Play link the catalog says is off (Phase 7)', () => {
+    const iosOnly = repoChecks(ready, 'release').find((r) => r.name === 'Google Play')
+    expect(iosOnly).toMatchObject({ level: 'pass', detail: expect.stringContaining('iOS only') })
+    expect(level(repoChecks({ ...ready, playStoreListed: true }, 'submit'), 'Google Play')).toBe('fail')
+    expect(level(repoChecks({ ...ready, googlePlay: true }, 'release'), 'Google Play')).toBe('warn')
+    expect(level(repoChecks({ ...ready, googlePlay: true, playStoreListed: true }, 'release'), 'Google Play')).toBe('pass')
   })
 
   it('ignores legacy products', () => {

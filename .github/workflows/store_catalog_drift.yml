@@ -10,7 +10,9 @@ name: Store Catalog Drift
 #
 # NOT CONFIGURED YET: until runbook step 6 creates the `store-read` secrets,
 # each daily run SKIPS with a notice in the run summary and opens no issue.
-# All six unset is the only skip; once any is set, every console must be read.
+# All six unset is the only skip; once any is set, every console must be read,
+# except Google Play while the catalog says `googlePlay: false` (iOS-first, spec
+# Phase 7): then GOOGLE_PLAY_READ_SA_JSON may stay unset and Play isn't read.
 
 on:
   schedule:

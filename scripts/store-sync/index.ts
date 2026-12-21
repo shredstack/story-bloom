@@ -9,7 +9,9 @@
  *   npm run store:sync -- --keys read      use the read-only key set (*_READ_* names)
  *   npm run store:sync -- --fail-on blockers  exit 1 only on blockers (the PR check)
  *   npm run store:sync -- --require all    a console without credentials is a blocker,
- *                                          not a skip (every CI run passes this)
+ *                                          not a skip (every CI run passes this). "all"
+ *                                          is every console the catalog sells through:
+ *                                          with googlePlay: false, Google is skipped.
  *
  *   npm run store:sync:apply               plan, ask y/N, apply stores then RevenueCat, re-read
  *   … --yes                                skip the prompt (CI only)
@@ -39,7 +41,7 @@ import { googleClient, readGoogle } from "./google";
 import { describeError } from "./http";
 import type { ConsoleKey, Observed, Plan, Step } from "./model";
 import { applyPlan, confirm, expectationOf, unexpectedChanges } from "./apply";
-import { hasBlockers, hasDrift, missingRequiredCredentials, plan } from "./plan";
+import { consoleOff, hasBlockers, hasDrift, missingRequiredCredentials, plan } from "./plan";
 import { readExpectation, renderMarkdown, renderText } from "./render";
 import { readRevenueCat, revenueCatClient } from "./revenuecat";
 
@@ -81,6 +83,13 @@ export async function observe(args: Pick<Args, "only" | "keys" | "require">): Pr
     CONSOLE_KEYS.map(async (c) => {
       if (!want(c)) {
         skipped.push({ console: c, reason: "not selected (--only)" });
+        return;
+      }
+      // Off in the catalog (Play before the Android launch): never read, even
+      // under --require, and no warning: it's the catalog's decision, not a gap.
+      const off = consoleOff(catalog, c);
+      if (off) {
+        skipped.push({ console: c, reason: off });
         return;
       }
       try {

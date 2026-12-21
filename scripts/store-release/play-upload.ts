@@ -27,6 +27,7 @@ import {
   readTrack,
   releaseToPlay,
 } from "./play";
+import { assertGooglePlayOn } from "./platforms";
 import { RELEASE_NOTES_PATH, readReleaseNotes } from "./release-notes";
 import { readFile } from "node:fs/promises";
 
@@ -35,6 +36,7 @@ config({ path: ".env.local", override: true, quiet: true });
 const DEFAULT_AAB = "android/app/build/outputs/bundle/release/app-release.aab";
 
 async function main() {
+  assertGooglePlayOn("store:release:android");
   const argv = process.argv.slice(2);
   const track = parseTestingTrack(flagValue(argv, "track") ?? "alpha");
   const aab = flagValue(argv, "aab") ?? DEFAULT_AAB;

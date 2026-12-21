@@ -139,6 +139,22 @@ export interface StoreCatalog {
    * NEXT_PUBLIC_RC_WEB_API_KEY is set, so this can be true before then.
    */
   webBilling: boolean
+  /**
+   * Sell in the Android app through Google Play (spec Phase 7). False is the
+   * iOS-first launch: the Play Console isn't set up, so every tool leaves
+   * Google alone instead of failing for want of it.
+   * - `store:sync` doesn't read or write Play, even under `--require all`, and
+   *   RevenueCat's Play Store app (if any) is left as it is.
+   * - `release_native.yml` builds and uploads no Android bundle and writes no
+   *   Play listing; `store:listing` and the Play promotion refuse Play.
+   * - `launch:check` reports the launch as iOS-only.
+   * All the Android code stays and keeps passing its tests, so turning it on
+   * is the runbook's "Turning on Android" checklist, then a PR setting this to
+   * true: its Store catalog plan comment shows every Play change first.
+   * The web paywall's Google Play link is separate (`PLAY_STORE_LISTED` in
+   * `storeLinks.ts`): it waits until the app is live on Play production.
+   */
+  googlePlay: boolean
   groups: StoreGroup[]
   products: StoreProduct[]
   offerings: StoreOffering[]
@@ -179,6 +195,7 @@ export const STORE_CATALOG: StoreCatalog = {
   locales: STORE_LOCALES,
   markets: STORE_MARKETS,
   webBilling: true,
+  googlePlay: false,
   groups: [{ key: 'premium', appleReferenceName: 'StoryBloom Premium', entitlement: ENTITLEMENT_ID }],
   products: [
     sold(PRODUCT_IDS.monthly, 'premium', 'P1M', { usd: 9.99 }, 1),
@@ -204,6 +221,17 @@ export function soldProduct(id: string, catalog: StoreCatalog = STORE_CATALOG): 
   }
   return product
 }
+
+export type NativePlatform = 'ios' | 'android'
+
+/** The native apps that sell Premium: iOS always, Android once `googlePlay` is on. */
+export function nativePlatforms(catalog: Pick<StoreCatalog, 'googlePlay'> = STORE_CATALOG): NativePlatform[] {
+  return catalog.googlePlay ? ['android', 'ios'] : ['ios']
+}
+
+/** Why a tool skips Google Play, in one wording everywhere. */
+export const GOOGLE_PLAY_OFF =
+  'Google Play is off (googlePlay: false in lib/billing/store-catalog.ts; runbook "Turning on Android")'
 
 /** The catalog's US price for a sold product: the app's reference price. */
 export function catalogUsd(id: string): number {

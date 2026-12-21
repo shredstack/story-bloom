@@ -14,8 +14,11 @@
  * key set's fallback. A store it can't ask (no key, or the key is refused) is
  * planned as needed, and the upload's own duplicate check decides.
  *
- * In GitHub Actions it writes `android_needed`, `ios_needed` and the versions
- * to $GITHUB_OUTPUT, and a summary.
+ * With Google Play off in the catalog (`googlePlay: false`, the iOS-first
+ * launch), Android is a skip that says so, whatever `--platform` asks for.
+ *
+ * In GitHub Actions it writes `android_enabled`, `android_needed`,
+ * `ios_needed` and the versions to $GITHUB_OUTPUT, and a summary.
  */
 import { config } from "dotenv";
 import { STORE_CATALOG } from "../../lib/billing/store-catalog";
@@ -34,18 +37,12 @@ import { flagValue, run, setOutputs, summary } from "./cli";
 import { highestPlayVersionCode, playClient } from "./play";
 import { readAppReviewNotes } from "./app-review";
 import { readStoreListings } from "./listing";
+import { selectPlatforms } from "./platforms";
 import { readReleaseNotes } from "./release-notes";
 
 config({ path: ".env.local", override: true, quiet: true });
 
-type Platform = "android" | "ios";
 type Decision = { needed: boolean; reason: string };
-
-function platformsFrom(value: string): Platform[] {
-  if (value === "both") return ["android", "ios"];
-  if (value === "android" || value === "ios") return [value];
-  throw new Error(`--platform must be android, ios or both (got "${value}")`);
-}
 
 function keysFor(store: "apple" | "google"): KeySet {
   return keySetConfigured("read", store) ? "read" : releaseKeySet(store);
@@ -64,7 +61,11 @@ async function decide(ask: () => Promise<Decision>): Promise<Decision> {
 }
 
 async function main() {
-  const platforms = platformsFrom(flagValue(process.argv.slice(2), "platform") ?? "both");
+  const { platforms, off } = selectPlatforms(flagValue(process.argv.slice(2), "platform") ?? "both");
+  const skipped = (p: "android" | "ios"): Decision => ({
+    needed: false,
+    reason: off.find((o) => o.platform === p)?.reason ?? "not selected",
+  });
   const v = readVersionsFromDisk();
   readReleaseNotes();
   readAppReviewNotes();
@@ -79,7 +80,7 @@ async function main() {
             ? { needed: false, reason: `Play already has versionCode ${highest}` }
             : { needed: true, reason: `Play's highest versionCode is ${highest}` };
         })
-      : { needed: false, reason: "not selected" },
+      : skipped("android"),
     platforms.includes("ios")
       ? decide(async () => {
           const asc = appleClient(appleTokenSource(keysFor("apple")));
@@ -95,7 +96,7 @@ async function main() {
                 reason: `${v.iosMarketing} (${v.iosBuild}) is new to App Store Connect`,
               };
         })
-      : { needed: false, reason: "not selected" },
+      : skipped("ios"),
   ]);
 
   const lines = [
@@ -107,6 +108,7 @@ async function main() {
   for (const line of lines) summary(`- ${line}`);
 
   setOutputs({
+    android_enabled: String(STORE_CATALOG.googlePlay),
     android_needed: String(android.needed),
     ios_needed: String(ios.needed),
     android_code: String(v.androidCode),

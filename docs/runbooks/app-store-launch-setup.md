@@ -9,7 +9,7 @@ This covers the manual steps the automation can't do: business accounts, keys, i
 | Bundle id / package name | `com.shredstack.storybloom` (permanent) |
 | GitHub repo | `shredstack/story-bloom`, repo id **`1117128974`**. **Public**, org on GitHub Free. |
 | Apple Developer / App Store Connect | Same team as KiviWellness (`VWU4D8FPH8`). Check this in step 1. |
-| Google Play Console | Same developer account as KiviWellness |
+| Google Play Console | Same developer account as KiviWellness. **Not set up for StoryBloom yet**: the launch is iOS-first ([below](#ios-first-what-to-do-now-what-waits-for-android-spec-phase-7)). |
 | RevenueCat | **New** account / project for StoryBloom |
 | Google Cloud project (CI keys) | **New**: `storybloom-release` (the Kivi identities are pinned to the Kivi repo and can't be reused) |
 | Entitlement / offering | `storybloom_premium` |
@@ -22,6 +22,38 @@ This covers the manual steps the automation can't do: business accounts, keys, i
 Steps 1–3 take calendar days (agreements, Google's permission lag, Apple processing), so start them early. Each step lists what it unblocks.
 
 **Already shipped (spec Phase 3):** the billing backend, the webhook route, the store catalog and the catalog CI. Do the section below right after that deploy; it needs none of the store setup.
+
+---
+
+## iOS-first: what to do now, what waits for Android (spec Phase 7)
+
+StoryBloom launches on the **App Store (iPhone and iPad) and the website only**. Google Play stays off until you're ready, through one switch: `googlePlay: false` in `lib/billing/store-catalog.ts`. While it's off:
+- The catalog sync (PR plans, the merge apply, the daily drift check) neither reads nor writes Google Play, even with `--require all`. So no Play key is needed.
+- `release_native.yml` builds no Android bundle and writes no Play listing. Its plan says "Android: skip: Google Play is off". `store:release:android` and the Play production promotion refuse to run.
+- The web paywall links to the App Store only (`PLAY_STORE_LISTED = false` in `lib/billing/storeLinks.ts`).
+- `launch:check` reports "Google Play: off: this launch is iOS only".
+
+All the Android code, the Play adapters and the Android release jobs stay in the repo and keep their tests. Turning Android on is [step 13](#13-turning-on-android-when-youre-ready).
+
+**Which steps to do now:**
+
+| Step | iOS-first launch | Waits for Android (step 13) |
+|------|------------------|-----------------------------|
+| 1. Business | Apple | Google |
+| 2. App records | Apple | Google Play |
+| 3. RevenueCat | 3.1, 3.2 (App Store app), 3.4, 3.5, 3.6 | 3.3 (Play Store app, `revenuecat-play@`, RTDN) |
+| 4. App Store Connect keys | All | |
+| 5. Google Cloud | 5.1 (Secret Manager holds the Apple and RevenueCat keys too); 5.2 for `storybloom-catalog-sync` and `storybloom-store-release` only; 5.4 `asc-release-private-key`, `asc-catalog-private-key`, `revenuecat-config-api-key` | 5.2 `storybloom-play-production`; 5.3 the upload keystore; 5.4 the three `android-*` secrets; 5.5 all of it, including `storybloom-play-read@` |
+| 6. GitHub | Everything except the Play rows below | `GOOGLE_PLAY_READ_SA_JSON`, `GCP_PLAY_PRODUCTION_WORKLOAD_IDENTITY_PROVIDER`, `GCP_PLAY_PRODUCTION_SERVICE_ACCOUNT` |
+| 7. First Android upload | Skip | All |
+| 8. Vercel variables | All. `store:secrets` leaves `NEXT_PUBLIC_RC_ANDROID_API_KEY` unset ("no value"), which is right. | `NEXT_PUBLIC_RC_ANDROID_API_KEY` |
+| 9. Demo account and assets | App Store Connect, iPhone and iPad screenshots | Play "App access", Play screenshots |
+| 10. First runs | 10.1–10.5 on an iPad (the dry run's Android job is skipped) | 10.5 on an Android tablet, 10.6 |
+| 11. Launch | All except 11.4 | 11.4 (Play promotion) |
+
+Leaving `GOOGLE_PLAY_READ_SA_JSON` unset is fine. The catalog workflows count the `store-read` environment as configured as soon as any of its secrets is set, and with Play off the sync never asks for the Play key.
+
+**Android-only families** can't subscribe at launch unless web checkout is on ([step 12](#12-web-checkout-free-trials-and-more-markets-phase-6-after-launch-optional)): the web paywall sends them to the App Store. That's the main reason to turn on web checkout before Android, if those families matter to you.
 
 ---
 
@@ -355,6 +387,8 @@ On a public repo, workflows triggered from **forks** never receive secrets. That
 
 ## 7. First Android upload (manual, once)
 
+**iOS-first: skip this until [step 13](#13-turning-on-android-when-youre-ready).**
+
 **Unblocks:** creating Play subscriptions (Google refuses until a bundle containing the billing library exists) and API uploads.
 
 The Play Developer API can't upload a brand-new app's first bundle, and the bundle has to include the RevenueCat plugin. Do this after the spec's Phase 4 PR (which adds `@revenuecat/purchases-capacitor`) is merged. It needs `android/keystore.properties` from step 5.3:
@@ -432,7 +466,7 @@ Delete the Vercel token when you're done.
 1. [ ] **Catalog dry run, locally**: `npm run store:sync` (read-only; `.env.local` needs the step 4–5 keys). Expect `change` steps to create the group, products, prices, base plans, entitlement, offering and packages; `manual` for the review screenshots and anything missing in steps 2–3; no `blocker`s. (Against empty fixture consoles, the draft catalog plans 32 changes, 0 blockers and 2 manual steps.)
 2. [ ] **First catalog apply via PR.** The catalog itself merged in Phase 3, before the keys existed, so its merge skipped. To get a real plan, open a small PR that touches a catalog file, after step 6: a comment edit in `lib/billing/store-catalog.ts` is enough. (The review screenshot from step 9 can't be this PR: the paywall only shows prices once this apply has created the products. It goes in a later catalog PR.) Read the **Store catalog plan** comment, then merge. `sync_store_catalog.yml` applies exactly that plan. Then run `npm run store:sync` again; it should be clean.
    - Break-glass alternative: Actions → *Sync Store Catalog* → Run workflow with `without_pr_plan` ticked, after reading the plan from step 10.1. It skips the PR-comment comparison, so use it deliberately.
-3. [ ] **Release rehearsal**: Actions → *Release Native Apps* → Run workflow → `dry_run` ticked. Both platforms build and check against the stores; nothing uploads.
+3. [ ] **Release rehearsal**: Actions → *Release Native Apps* → Run workflow → `dry_run` ticked. Each platform that's on builds and checks against its store; nothing uploads. iOS-first, the plan says "Android: skip: Google Play is off" and only iOS builds.
 4. [ ] **First real release**: `npm run native:version`, write `store-assets/release-notes/en-US.txt`, merge. Wait for the build in TestFlight and Play closed testing. (Phase 5 already bumped to **1.0 (2)** with public launch notes. That's the launch build.)
    - **Write the notes for families, not testers.** Play's production promotion copies the closed-testing build's notes to every user. The validator refuses "sandbox", "test build", "TestFlight", "tester(s)" and "beta", and the promotion refuses a build whose notes contain them (so 1.0 (1), if it was uploaded, can't be promoted).
 5. [ ] **Sandbox test matrix** (spec [Testing](../proposals/app-store-launch-and-subscriptions.md#testing)) on an iPad and an Android tablet:
@@ -467,7 +501,7 @@ It shows the cost per saved story against the spec's $0.06, how many accounts *w
    - That story generation takes 30–90 seconds
    - The native features list (Guideline 4.2)
 3. [ ] Press **Submit for Review**.
-4. [ ] Play: products go live once the base plans are active and the app is published. Promote with the workflow, starting at a low rollout percentage.
+4. [ ] Play: products go live once the base plans are active and the app is published. Promote with the workflow, starting at a low rollout percentage. **iOS-first: skip** (step 13 does this when Android launches).
 5. [ ] After Apple approves:
    - Merge the PR that flips both products to `for_sale`: `status: 'draft'` → `'for_sale'` in `sold()` in `lib/billing/store-catalog.ts`. Read its Store catalog plan comment first.
    - Set `APP_STORE_ID` in `lib/billing/storeLinks.ts` (same PR is fine), so the web paywall links to the listing.
@@ -560,12 +594,40 @@ Markets are US-only today. Adding one is a small catalog change plus store paper
 
 ---
 
+## 13. Turning on Android (when you're ready)
+
+**Unblocks:** selling Premium in the Android app through Google Play. Nothing in the code needs to change except two switches; everything else is console setup. Do these in order: Google refuses to create subscriptions until a bundle with the billing library is uploaded (13.4), and the sync only touches Play once `googlePlay` is on (13.6).
+
+1. [ ] **Start the long lead times first.** Step 1's Google half. If the developer account is a **personal** one created after Nov 2023, Play needs a **closed test with 12+ testers for 14 days** before it allows production. Recruit the testers now.
+2. [ ] **Play app record**: step 2's Google Play half (app, App content, Families policy, data safety, account-deletion URL, Play App Signing).
+3. [ ] **RevenueCat Play Store app**: step 3.3 (`revenuecat-play@` service account, its Play permissions, real-time developer notifications). Set **Sandbox testing access: anybody** on it too (step 3.4).
+4. [ ] **Google Cloud and GitHub**:
+   - Step 5.2's `storybloom-play-production` identity (`make_identity storybloom-play-production …`).
+   - Step 5.3 (the upload keystore) and step 5.4's `android-upload-keystore`, `android-keystore-password`, `android-key-password`, bound to `storybloom-store-release@`.
+   - Step 5.5 (all of it, including `storybloom-play-read@` and the catalog account's JSON key for local runs).
+   - Step 6's Play rows: `gh secret set GOOGLE_PLAY_READ_SA_JSON --env store-read < …` and the two `GCP_PLAY_PRODUCTION_*` variables.
+5. [ ] **First Android upload by hand**: step 7, to internal testing, with license testers.
+6. [ ] **Turn on the switch in a PR**: `googlePlay: false` → `true` in `lib/billing/store-catalog.ts`.
+   - The PR's **Store catalog plan** comment now includes Google Play: the subscriptions, their `monthly` / `annual` base plans and US prices, and in RevenueCat the Play Store products (`storybloom_premium_monthly:monthly`, …) attached to the entitlement and the offering's packages. Read it, then merge; `sync_store_catalog.yml` applies exactly that.
+   - A Play-side blocker in that plan (a key it can't read) fails the PR check: fix the key (13.4), then re-run the job.
+   - `npm run store:sync` afterwards should show Play in sync.
+7. [ ] **Android SDK key in production**: `npm run store:secrets`, then `-- --apply`. It now finds the Play Store app's `goog_…` key and sets `NEXT_PUBLIC_RC_ANDROID_API_KEY` (and redeploys). Without it the Android app says Premium "can't be bought on this device right now".
+8. [ ] **First CI release to closed testing**: `npm run native:version`, notes for families in `store-assets/release-notes/en-US.txt`, merge. `release_native.yml`'s plan now says "Android: release", builds the signed bundle, uploads it to closed testing (`alpha`) and writes the Play listing from `store-assets/listing/`. (Or run **Release Native Apps** by hand with platform `android`.)
+9. [ ] **Android sandbox matrix**: step 10.5 on an Android tablet, including "bought on iOS → Premium on Android" and the reverse. Then step 9's Play half (App access with the demo account, Play screenshots).
+10. [ ] **Production**: after the closed test (14 days and 12 testers if 13.1 applies), step 10.6's dry run, then **Promote Android to production** at a low rollout percentage, raising it over a few days.
+11. [ ] **Link it from the website**, once the app is live on Play production: `PLAY_STORE_LISTED = true` in `lib/billing/storeLinks.ts`, in a small PR. The web paywall then shows "Android: Google Play" next to the App Store. `launch:check` warns while Play is on but unlinked, and fails if the link is on while `googlePlay` is off.
+
+---
+
 ## When something goes wrong
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | Products don't load in the app, even in sandbox | Paid Apps agreement or banking not active; products still `MISSING_METADATA` (an unpriced territory) | Step 1; run `npm run store:sync` and apply its territory fill |
 | Play says it can't create subscriptions | No bundle with the billing library uploaded | Step 7 |
+| Catalog CI fails with "no credentials … requires google" | `googlePlay` is `true` in the catalog, but the Play read key isn't in `store-read` | Step 13.4, or set `googlePlay` back to `false` until Android is ready |
+| Release plan says "Android: skip: Google Play is off" | Expected for the iOS-first launch | Step 13 when you're ready for Android |
+| `store:release:android` or the Play promotion stops with "Google Play is off" | The same switch: it refuses rather than fail halfway | Step 13 |
 | Catalog CI fails with "no credentials … requires apple" | A key is missing in `store-read` or Secret Manager | Steps 4–6. This is a deliberate failure, not a skip. |
 | Catalog PR comment says "Skipped: not configured"; merge job says "skipped (not configured)" | None of the `store-read` secrets / catalog variables exist yet | Expected before step 6. Nothing reached the stores; step 10.2 is the first real apply. |
 | Merge job fails: "half configured" | Some catalog repository variables set, some not | Finish step 6, then re-run the job |

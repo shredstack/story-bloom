@@ -29,7 +29,7 @@ import { listingProblems, readListingSource } from './store-release/listing'
 import { RELEASE_NOTES_PATH, releaseNotesProblems } from './store-release/release-notes'
 import { ENTITLEMENT_ID } from '../lib/billing/ids'
 import { STORE_CATALOG } from '../lib/billing/store-catalog'
-import { APP_STORE_ID } from '../lib/billing/storeLinks'
+import { APP_STORE_ID, PLAY_STORE_LISTED } from '../lib/billing/storeLinks'
 import { LEGAL_PLACEHOLDERS } from '../lib/legal'
 
 function readOr(path: string): string | null {
@@ -59,6 +59,8 @@ function repoFacts(): RepoFacts {
     releaseNotesProblems: release === null ? [`${RELEASE_NOTES_PATH} is missing`] : releaseNotesProblems(release),
     reviewNotesProblems: review === null ? [`${APP_REVIEW_NOTES_PATH} is missing`] : appReviewNotesProblems(review),
     listingProblems: listing,
+    googlePlay: STORE_CATALOG.googlePlay,
+    playStoreListed: PLAY_STORE_LISTED,
   }
 }
 

@@ -120,8 +120,11 @@ jobs:
 
       # All six store-read secrets unset = runbook step 6 not done yet: skip the
       # plan with a notice rather than fail every catalog PR before the stores
-      # exist. Any of them set = configured, and from then on every console must
-      # be read (`--require all`): a missing key is a blocker, never a skip.
+      # exist. Any of them set = configured, and from then on every console the
+      # catalog sells through must be read (`--require all`): a missing key is a
+      # blocker, never a skip. Google Play is left out while the catalog says
+      # `googlePlay: false` (iOS-first, spec Phase 7), so GOOGLE_PLAY_READ_SA_JSON
+      # can stay unset until the runbook's "Turning on Android" checklist.
       - name: Check the store-read keys
         id: keys
         env:

@@ -69,6 +69,7 @@ const catalogShape = z
     locales: z.array(z.enum(STORE_LOCALES)).min(1),
     markets: z.array(z.enum(STORE_MARKETS)).min(1),
     webBilling: z.boolean(),
+    googlePlay: z.boolean(),
     groups: z
       .array(
         z
